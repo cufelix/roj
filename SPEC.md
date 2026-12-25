@@ -33,10 +33,10 @@ Addresses: `agent@node`, `node` (its agent `main`), `#room`.
 ### Fast lane
 
 One QUIC connection is limited by one CPU core, because every small packet passes through the process. The cipher is not the limit.
-When a source delivers more than 80 MB/s, the receiver adds more paths:
+The receiver therefore adds more paths:
 
-- **Round trip under 5 ms:** four TCP connections to the same port number. The kernel handles packets, the process encrypts whole blocks.
-- **Otherwise, or if TCP doesn't get through:** three more QUIC connections.
+- **Round trip under 5 ms and more than 10 MB/s:** four TCP connections to the same port number. The kernel handles packets, the process encrypts whole blocks.
+- **Otherwise, or if TCP doesn't get through, above 80 MB/s:** three more QUIC connections.
 
 The TCP lane uses no cryptography of its own, only standard parts:
 
@@ -98,13 +98,13 @@ An unknown `op` returns an error and the connection stays, so the protocol can b
 
 - Every connection is encrypted and both sides are authenticated. Whoever is not a member can only send `join`.
 - Ticket: 256 random bits, one use, one hour. It contains the inviter's key, so no other machine can take its place.
-- Removal is permanent for that key and spreads through `hello`. The machine can only return with a new key.
+- Removal is permanent for that key and spreads through `join` and `hello`, also to nodes that never knew it. The machine can only return with a new key.
 - Every member may invite and remove. **Only put machines you trust equally into one mesh.**
 - A share's ID works as a capability: a member who knows the ID may read it.
 - Removal also ends requests in progress and all connections of that node. A key has a single spelling in the database.
 - Before sending, the source checks that the block still matches what was shared. Later content of the file doesn't leak.
-- A share must not be named with a leading dot or `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, so that it can't plant instructions.
-  Names inside a folder are not checked.
+- A share must not be named with a leading dot or like `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and their variants, so that it can't plant
+  instructions. **Names inside a folder are not checked**, because repositories legitimately contain them. Treat them as data.
 - Paths in a manifest are relative, without `..`, and existing files are never overwritten. Free space is checked before fetching.
 - The daemon **never runs anything**. A task is text; the agent decides about it under its own permissions.
 - The local interface listens on 127.0.0.1 only and wants a token from a file only that user can read.
@@ -131,12 +131,12 @@ Values of type bytes are lowercase hex. A node's key is 64 hex characters; other
 
 | Request | Answer (an error is always `{"error":"…"}`) |
 |---|---|
-| `{"op":"join","token","me":Peer}` | `{"me":Peer,"peers":[Peer]}` |
+| `{"op":"join","token","me":Peer}` | `{"me":Peer,"peers":[Peer],"removed":[id]}` |
 | `{"op":"hello","me":Peer,"boot","peers":[Peer],"removed":[id]}` | `{"ok":true}` |
 | `{"op":"msg","env","from_id","sig"}` | `{"ok":true}` |
 | `{"op":"history"}` | `{"ok":true}`, then a JSON array `[{"env","from_id","sig"}]` |
 | `{"op":"who"}` | `{"agents":[{"name","seen_s_ago"}]}` |
-| `{"op":"have","id"}` | `{"have":bool}` |
+| `{"op":"have","probe"}` | `{"have":proof or null}` |
 | `{"op":"manifest","id"}` | `{"ok":true}`, then the bytes of the manifest |
 | `{"op":"chunk","id","n"}` | `{"ok":true}`, then the bytes of block `n` (from zero) |
 | `{"op":"lane","id","aes":bool}` | `{"lane":32 hex,"port","aes":bool}`, valid for 10 s |
@@ -145,5 +145,7 @@ Values of type bytes are lowercase hex. A node's key is 64 hex characters; other
   `id` and `thread` are 32 hex characters, `kind` only letters and digits.
 - Manifest: `{"v":1,"name","files":[{"path","size","exec"}],"blocks":[BLAKE3]}`. For a single file `path` is empty.
   The share's ID is the hash of exactly the bytes that were transferred, so the order of fields doesn't matter.
+- `probe` = BLAKE3 keyed with derive_key(`roj/1 have`, ID as hex text) over `"ask SOURCE RECEIVER"`, `proof` the same over `"have SOURCE RECEIVER"`,
+  where both are node keys. Asking around for sources therefore doesn't reveal the ID, and only a node that knows it can answer.
 - Ticket: `roj1` + hex of the JSON `{"peer":Peer,"token"}`.
 - Limits: frame 8 MiB (64 KiB before joining), message body 1 MiB, manifest 64 MiB, 64 attachments.

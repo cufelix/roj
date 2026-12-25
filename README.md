@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh
 **2.** It prints a line with a one-time ticket. Paste that on the second machine:
 
 ```text
-✓ roj 0.1.0 in ~/.local/bin
+✓ roj 0.1.1 in ~/.local/bin
 ✓ skill for your agent: ~/.claude/skills/roj
 ✓ laptop is running and starts with the system
 
@@ -86,9 +86,9 @@ As fast as the network allows. 20 GB over a 1 Gbit link took **167 seconds**.
 | Link | Speed |
 |---|---|
 | 1 Gbit, local | 119 MB/s, which is all the link has |
-| 10 Gbit, local | 885–966 MB/s |
-| 1 Gbit, 30 ms round trip | 114 MB/s |
-| 1 Gbit, 30 ms round trip, 0.1% packet loss | 91 MB/s |
+| 10 Gbit, local | 849 and 1,006 MB/s, one slow run of 431 |
+| 1 Gbit, 30 ms round trip | 113 MB/s |
+| 1 Gbit, 30 ms round trip, 0.1% packet loss | 87 MB/s |
 
 <sub>Measured on 25 December 2026 between two containers on one laptop (Intel Core Ultra 7 258V) with the link shaped by <code>tc netem</code>. Includes disk and verifying every block. 3 GB per run, except the 20 GB one. Real hardware and Wi-Fi will differ.</sub>
 

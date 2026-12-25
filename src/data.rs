@@ -50,7 +50,10 @@ pub fn valid_name(s: &str) -> bool {
 
 /// Names that tools and agents read by themselves must not appear in a directory by surprise.
 fn safe_share_name(s: &str) -> bool {
-    valid_name(s) && !s.starts_with('.') && !["claude.md", "agents.md", "gemini.md"].contains(&&*s.to_lowercase())
+    let low = s.to_lowercase();
+    // Also CLAUDE.local.md, AGENTS.override.md and whatever comes next.
+    let instructions = low.ends_with(".md") && ["claude", "agent", "gemini"].iter().any(|a| low.starts_with(a));
+    valid_name(s) && !s.starts_with('.') && !instructions
 }
 
 impl Manifest {

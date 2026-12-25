@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use bytes::Bytes;
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, TransportAddr,
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
     endpoint::{Connection, IdleTimeout, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -39,6 +39,9 @@ const PARALLEL: usize = 32;
 /// One connection is bound to one CPU core. Above this speed (MB/s) the core is the limit,
 /// not the network, and more connections to the same source help.
 const LANE_SPEED: f64 = 80.0;
+/// TCP is worth trying on nearby sources much sooner: some systems get only 45 MB/s out of QUIC,
+/// macOS among them, and would never reach the limit above.
+const NEAR_SPEED: f64 = 10.0;
 /// TCP pays off on short clean paths. Over long ones BBR in QUIC copes with loss better.
 // ponytail: fixed limit, measure both and keep the faster if a path ever contradicts it.
 const TCP_RTT: Duration = Duration::from_millis(5);
@@ -58,7 +61,8 @@ enum Req {
     Msg(Signed),
     History,
     Who,
-    Have { id: String },
+    /// Asks without giving the id away, see `probe`.
+    Have { probe: String },
     Manifest { id: String },
     Chunk { id: String, n: u64 },
     /// Asks for one TCP connection to pull a share through. `aes`: the processor helps with AES.
@@ -77,6 +81,13 @@ pub struct Config {
     pub port: Option<u16>,
     pub relay: String,
     pub addrs: Vec<String>,
+}
+
+/// Knowing a share's id is the right to read it, so asking around must not reveal it.
+/// Only a node that knows the id recognises the question and can give the right answer.
+fn probe(id: &str, what: &str, source: &str, receiver: &str) -> String {
+    let key = blake3::derive_key("roj/1 have", id.as_bytes());
+    blake3::keyed_hash(&key, format!("{what} {source} {receiver}").as_bytes()).to_hex().to_string()
 }
 
 /// A lane that was promised and waits for its TCP connection.
@@ -108,6 +119,8 @@ pub struct Node {
     heavy: Mutex<HashMap<String, Arc<Semaphore>>>,
     shares: Mutex<HashMap<String, Arc<Share>>>,
     promises: Mutex<HashMap<LaneId, Promise>>,
+    /// Relays switched on by the user.
+    relays: RelayMap,
     lane_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
     all_lanes: Arc<Semaphore>,
     /// Same number as the UDP port, 0 when it was taken.
@@ -233,6 +246,7 @@ impl Node {
                 (RelayMode::Custom(url.clone().into()), Some(format!("relay:{url}")))
             }
         };
+        let relays = mode.relay_map();
         let ep = Endpoint::builder(presets::Minimal)
             .secret_key(key.clone())
             .alpns(vec![ALPN.to_vec()])
@@ -266,6 +280,7 @@ impl Node {
             heavy: Default::default(),
             shares: Default::default(),
             promises: Default::default(),
+            relays,
             lane_slots: Default::default(),
             all_lanes: Arc::new(Semaphore::new(MAX_LANES_ALL)),
             tcp_port: if tcp.is_some() { port } else { 0 },
@@ -431,7 +446,7 @@ impl Node {
                 self.learn(Peer { id: peer.into(), ..me }, true)?;
                 self.register(c);
                 eprintln!("joined: {peer}");
-                ok(json!({"me": self.me(), "peers": self.store.peers()?}))
+                ok(json!({"me": self.me(), "peers": self.store.peers()?, "removed": self.store.removed()?}))
             }
             Req::Hello { me, boot, peers, removed } => {
                 // The peer was restarted: whatever hangs on its previous life would only time out.
@@ -443,13 +458,7 @@ impl Node {
                         }
                     }
                 }
-                for id in removed {
-                    let id = canonical(&id)?;
-                    // Keys we never knew are not worth remembering, the list would grow without end.
-                    if id != self.id && self.store.is_member(&id) {
-                        self.remove(&id)?;
-                    }
-                }
+                self.learn_removed(removed)?;
                 ensure!(self.store.is_member(peer), "not a member");
                 self.learn(Peer { id: peer.into(), ..me }, true)?;
                 for p in peers {
@@ -469,7 +478,10 @@ impl Node {
                 Ok((json!({"ok": true}), raw.into(), false))
             }
             Req::Who => ok(json!({"agents": self.store.agents()?})),
-            Req::Have { id } => ok(json!({"have": self.share(&id)?.is_some()})),
+            Req::Have { probe: asked } => {
+                let known = self.store.shares()?.into_iter().find(|(id, _)| probe(id, "ask", &self.id, peer) == asked);
+                ok(json!({"have": known.map(|(id, _)| probe(&id, "have", &self.id, peer))}))
+            }
             Req::Manifest { id } => {
                 let (_, raw) = self.store.share(&id)?.context("no such share")?;
                 Ok((json!({"ok": true}), raw.into(), true))
@@ -577,6 +589,16 @@ impl Node {
         Ok(())
     }
 
+    fn learn_removed(self: &Arc<Self>, removed: Vec<String>) -> Result<()> {
+        for id in removed {
+            let id = canonical(&id)?;
+            if id != self.id && self.store.room_for_removed(&id)? {
+                self.remove(&id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn remove(self: &Arc<Self>, id: &str) -> Result<()> {
         let id = &canonical(id)?;
         if self.store.remove_peer(id)? {
@@ -662,7 +684,7 @@ impl Node {
             if let Some(url) = a.strip_prefix("relay:") {
                 // Only relays the user switched on here are ever contacted.
                 if let Ok(url) = url.parse::<RelayUrl>()
-                    && self.me().addrs.iter().any(|x| x.starts_with("relay:"))
+                    && self.relays.contains(&url)
                 {
                     addrs.push(TransportAddr::Relay(url));
                 }
@@ -716,13 +738,14 @@ impl Node {
         t.peer.id = canonical(&t.peer.id)?;
         ensure!(t.peer.id != self.id, "this invite was made by this very node");
         let c = self.dial(&t.peer).await.context(
-            "cannot reach the inviting node (its UDP port must be reachable from here; otherwise invite in the other direction)",
+            "cannot reach the inviting node (its roj port must be reachable from here; otherwise invite in the other direction)",
         )?;
         let (v, _) = timeout(JOIN_TIME, call(&c, &Req::Join { token: t.token, me: self.me() })).await??;
         // The ticket's addresses worked just now, so keep them rather than the peer's own guess.
         self.learn(t.peer.clone(), true)?;
         self.register(&c);
         self.adopt(c.clone());
+        self.learn_removed(serde_json::from_value(v["removed"].clone())?)?;
         for p in serde_json::from_value::<Vec<Peer>>(v["peers"].clone())? {
             self.learn(p, false)?;
         }
@@ -845,10 +868,10 @@ impl Node {
         let mut set = JoinSet::new();
         for (peer, c) in conns {
             if !skip.contains(&peer) {
-                let id = id.to_string();
+                let (ask, have) = (probe(id, "ask", &peer, &self.id), probe(id, "have", &peer, &self.id));
                 set.spawn(async move {
-                    let r = timeout(Duration::from_secs(10), call(&c, &Req::Have { id })).await;
-                    matches!(r, Ok(Ok((v, _))) if v["have"] == true).then_some((peer, c))
+                    let r = timeout(Duration::from_secs(10), call(&c, &Req::Have { probe: ask })).await;
+                    matches!(r, Ok(Ok((v, _))) if v["have"] == have).then_some((peer, c))
                 });
             }
         }
@@ -973,9 +996,9 @@ impl Node {
                     let secs = started.elapsed().as_secs_f64().max(0.001);
                     for peer in active.keys().filter(|p| !widened.contains(*p)).cloned().collect::<Vec<_>>() {
                         let n = lock(&done).get(&peer).map_or(0, |d| d.0);
-                        if (n as u64 * BLOCK) as f64 / secs / 1e6 > LANE_SPEED {
-                            widened.insert(peer.clone());
-                            let near = self.conn(&peer).filter(|_| near.contains(&peer) && !no_tcp.contains(&peer));
+                        let speed = (n as u64 * BLOCK) as f64 / secs / 1e6;
+                        let near = self.conn(&peer).filter(|_| near.contains(&peer) && !no_tcp.contains(&peer));
+                        if speed > if near.is_some() { NEAR_SPEED } else { LANE_SPEED } {
                             let mut lanes = vec![];
                             if let Some(c) = &near {
                                 for _ in 0..LANES {
@@ -985,6 +1008,13 @@ impl Node {
                                     }
                                 }
                             }
+                            if lanes.is_empty() && near.is_some() {
+                                no_tcp.insert(peer.clone());
+                                if speed <= LANE_SPEED {
+                                    continue;
+                                }
+                            }
+                            widened.insert(peer.clone());
                             if !lanes.is_empty() {
                                 fast.insert(peer.clone());
                                 if let Some(s) = stop.get(&peer) {
@@ -1186,6 +1216,55 @@ mod tests {
         let addrs = vec!["127.0.0.1".into()];
         let cfg = Config { home, name: name.into(), port: None, relay: "none".into(), addrs };
         Node::start(cfg).await.unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_key_stays_out_even_where_it_was_never_known() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b, x) = (node(t.path(), "a").await, node(t.path(), "b").await, node(t.path(), "x").await);
+        x.join(a.invite(60).unwrap()).await.unwrap();
+        a.remove(&x.id).unwrap();
+        b.join(a.invite(60).unwrap()).await.unwrap();
+        // Somebody who slept through the removal introduces it.
+        b.learn(x.me(), false).unwrap();
+        assert!(!b.store.is_member(&x.id));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn asking_for_sources_does_not_reveal_the_id() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (node(t.path(), "a").await, node(t.path(), "b").await);
+        b.join(a.invite(60).unwrap()).await.unwrap();
+        let file = t.path().join("f");
+        std::fs::write(&file, b"secret").unwrap();
+        let (id, _) = a.share_path(file).await.unwrap();
+        assert_eq!(b.sources(&id, &HashSet::new()).await.len(), 1);
+
+        let c = b.conn(&a.id).unwrap();
+        let ask = probe(&id, "ask", &a.id, &b.id);
+        assert!(!ask.contains(&id));
+        let (v, _) = call(&c, &Req::Have { probe: ask.clone() }).await.unwrap();
+        // The answer is no copy of the question, so a node without the id cannot pretend.
+        assert!(v["have"].is_string() && v["have"] != ask.as_str());
+        let (v, _) = call(&c, &Req::Have { probe: id }).await.unwrap();
+        assert!(v["have"].is_null());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_member_cannot_choose_our_relay() {
+        let t = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            home: t.path().join("a"),
+            name: "a".into(),
+            port: None,
+            relay: "https://mine.invalid".into(),
+            addrs: vec![],
+        };
+        std::fs::create_dir_all(&cfg.home).unwrap();
+        let a = Node::start(cfg).await.unwrap();
+        let id = SecretKey::generate().public().to_string();
+        let p = Peer { id, name: "x".into(), addrs: vec!["relay:https://other.invalid".into()] };
+        assert!(a.dial(&p).await.unwrap_err().to_string().contains("no address known"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

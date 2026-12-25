@@ -49,8 +49,10 @@ pub struct Signed {
     pub sig: String,
 }
 
-/// Members and removed keys together. Keeps a hello well under the frame limit.
+/// Together these keep a hello well under the frame limit.
 const MAX_PEERS: usize = 1000;
+/// Removed keys learned from others. Removing by hand always works.
+const MAX_REMOVED: usize = 10_000;
 /// Room history handed to a new node.
 const MAX_HISTORY: usize = 32 << 20;
 
@@ -141,7 +143,7 @@ impl Store {
             return Ok(false);
         }
         if old.is_none() {
-            let known: usize = db.query_row("SELECT count(*) FROM peers", [], |r| r.get(0))?;
+            let known: usize = db.query_row("SELECT count(*) FROM peers WHERE removed=0", [], |r| r.get(0))?;
             ensure!(known < MAX_PEERS, "too many members");
         }
         let wanted = clean_name(&p.name);
@@ -179,6 +181,13 @@ impl Store {
             [id],
         )?;
         Ok(n > 0)
+    }
+
+    /// The same on somebody else's word. Keys never seen here count too: a node that was away
+    /// during the removal could otherwise introduce them later.
+    pub fn room_for_removed(&self, id: &str) -> Result<bool> {
+        let n: usize = self.db().query_row("SELECT count(*) FROM peers WHERE removed=1", [], |r| r.get(0))?;
+        Ok(n < MAX_REMOVED || self.is_member(id))
     }
 
     pub fn add_invite(&self, token: &str, ttl_s: u64) -> Result<()> {

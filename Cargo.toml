@@ -1,6 +1,6 @@
 [package]
 name = "roj"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Let AI coding agents on different machines talk, hand off tasks and send huge datasets"
 license = "MIT"
