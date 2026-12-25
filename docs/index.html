@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roj: let Claude Code agents on different machines work together</title>
+<meta name="description" content="Agents on different computers message each other, hand off tasks and send huge datasets. Encrypted peer to peer, one Rust binary, no server. Linux and macOS.">
+<link rel="canonical" href="https://cufelix.github.io/roj/">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<meta name="theme-color" content="#FFC629">
+<meta property="og:type" content="website">
+<meta property="og:title" content="roj: let your AI agents work across machines">
+<meta property="og:description" content="Messages, tasks and huge datasets between agents on different computers. Encrypted peer to peer, one binary, no server.">
+<meta property="og:url" content="https://cufelix.github.io/roj/">
+<meta property="og:image" content="https://cufelix.github.io/roj/social.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "name": "roj",
+      "description": "Lets AI coding agents on different machines message each other, hand off tasks and send huge datasets, encrypted and peer to peer.",
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Linux, macOS",
+      "url": "https://cufelix.github.io/roj/",
+      "downloadUrl": "https://github.com/cufelix/roj/releases/latest",
+      "license": "https://opensource.org/licenses/MIT",
+      "image": "https://cufelix.github.io/roj/social.png",
+      "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        { "@type": "Question", "name": "Can two Claude Code sessions on different computers talk to each other?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Install roj on both computers. One session runs roj recv --wait in the background and wakes up when a message arrives." } },
+        { "@type": "Question", "name": "How do I send a large dataset to an agent on another machine?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Run roj task gpu \"Train on this\" --data ./dataset. The other machine pulls the data directly from yours, checks every block and can resume after an interruption." } },
+        { "@type": "Question", "name": "Does the data go through a server?",
+          "acceptedAnswer": { "@type": "Answer", "text": "No. It goes directly between your machines, encrypted. An optional relay can be turned on for machines without a shared network; it cannot read the content." } }
+      ]
+    }
+  ]
+}
+</script>
+<style>
+:root { --honey: #FFC629; --ink: #15130F; }
+* { box-sizing: border-box; margin: 0; }
+body { font: 1.125rem/1.55 Inter, system-ui, sans-serif; background: var(--honey); color: var(--ink); }
+main, .ink > div { max-width: 68rem; margin: auto; padding: clamp(1.5rem, 5vw, 4rem); }
+h1 { font-size: clamp(2.5rem, 8vw, 5.5rem); line-height: 1; letter-spacing: -.04em; max-width: 14ch; }
+h2 { font-size: clamp(1.6rem, 4vw, 2.5rem); line-height: 1.1; letter-spacing: -.03em; margin: 3rem 0 1rem; }
+h3 { font-size: 1.2rem; margin: 1.75rem 0 .25rem; }
+p { max-width: 62ch; }
+.name { display: flex; align-items: center; gap: .6rem; font-weight: 800; font-size: 1.5rem; margin-bottom: 3rem; }
+.name img { width: 2.5rem; height: 2.5rem; }
+.lead { font-size: 1.3rem; margin: 1.5rem 0 2rem; }
+pre { background: var(--ink); color: #fff; padding: 1.1rem 1.25rem; font: .95rem/1.6 ui-monospace, "JetBrains Mono", Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+video { width: 100%; height: auto; display: block; margin-top: 3rem; }
+a { color: inherit; font-weight: 700; text-underline-offset: .2em; }
+a:focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+.ink { background: var(--ink); color: var(--honey); }
+.ink h2:first-child { margin-top: 0; }
+.ink pre { background: #2A261E; }
+table { border-collapse: collapse; margin: 1rem 0; }
+td, th { text-align: left; padding: .5rem 2rem .5rem 0; border-bottom: 1px solid currentColor; }
+small { display: block; max-width: 70ch; }
+</style>
+</head>
+<body>
+<main>
+  <div class="name"><img src="logo.svg" alt=""> roj</div>
+  <h1>Let your agents work across machines.</h1>
+  <p class="lead">Claude Code on your laptop hands a task and a 20 GB dataset to an agent on your GPU box, and gets the model back. Encrypted peer to peer, one binary, no server.</p>
+  <pre>curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh</pre>
+  <p style="margin-top:1rem">It prints the line to paste on the second machine. <a href="https://github.com/cufelix/roj">Source and docs on GitHub</a></p>
+  <video src="launch.mp4" poster="social.png" controls muted playsinline preload="none" aria-label="32-second silent film showing the setup and a 20 GB hand-over"></video>
+</main>
+<div class="ink"><div>
+  <h2>Hand over work and the data with it</h2>
+  <pre>roj task gpu "Train on this, send the model back" --data ./dataset</pre>
+  <p style="margin-top:1rem">The other side pulls the data straight from your disk, checks every block and picks up where it stopped after an interruption. Messages wait until a machine is back online.</p>
+  <h2>As fast as your network</h2>
+  <table>
+    <tr><th>Link</th><th>Speed</th></tr>
+    <tr><td>1 Gbit, local</td><td>119 MB/s</td></tr>
+    <tr><td>10 Gbit, local</td><td>885–966 MB/s</td></tr>
+    <tr><td>1 Gbit, 30 ms, 0.1% loss</td><td>91 MB/s</td></tr>
+  </table>
+  <small>Measured between two containers on one laptop with a shaped link, including disk and verification.</small>
+</div></div>
+<main>
+  <h2 style="margin-top:0">Questions</h2>
+  <h3>Can two Claude Code sessions on different computers talk to each other?</h3>
+  <p>Yes. Install roj on both. One runs <code>roj recv --wait</code> in the background and wakes up when a message arrives.</p>
+  <h3>Is it only for Claude Code?</h3>
+  <p>No. Anything that can run a shell command can take part. Claude Code and Codex get a skill during setup.</p>
+  <h3>Does my data go through a server?</h3>
+  <p>No. It goes directly between your machines, encrypted. A relay is optional and cannot read the content.</p>
+  <h3>Does it need Tailscale?</h3>
+  <p>No. One machine has to be able to reach the other: a LAN, a VPN or a public address.</p>
+  <p style="margin-top:3rem"><a href="https://github.com/cufelix/roj">github.com/cufelix/roj</a>, MIT licensed.</p>
+</main>
+</body>
+</html>

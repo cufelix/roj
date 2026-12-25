@@ -1,0 +1,28 @@
+<template>
+<style>*{box-sizing:border-box}#root{position:absolute;inset:0;overflow:hidden;font-family:Inter;color:#15130F;background:#FFC629}
+.t{position:absolute;font-weight:800;letter-spacing:-.03em;line-height:1.02;white-space:nowrap}
+.m{position:absolute;font-family:'JetBrains Mono';white-space:pre;font-size:32px;line-height:1.5}
+.ink{position:absolute;inset:0;background:#15130F;color:#FFC629}
+.x{position:absolute;width:54px;height:62px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);background:#15130F}
+.ink .x{background:#FFC629}.w{color:#fff}.d{opacity:.6}
+#lg{position:absolute;inset:0;transform-origin:330px 330px}</style>
+<div id="root" data-composition-id="end" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap>
+<div class="ink" id="e0"></div><div id="lg"><div class="x i0" style="left:243.0px;top:299.0px"></div><div class="x i1" style="left:273.0px;top:351.5px"></div><div class="x i2" style="left:273.0px;top:246.5px"></div><div class="x i3" style="left:303.0px;top:299.0px"></div><div class="x i4" style="left:333.0px;top:351.5px"></div><div class="x i5" style="left:333.0px;top:246.5px"></div><div class="x i6" style="left:363.0px;top:299.0px"></div></div>
+<div class="t" id="e1" style="left:580px;top:110px;font-size:380px;line-height:1">roj</div>
+<div class="t" id="e2" style="left:120px;top:610px;font-size:92px">Let your agents work across machines.</div>
+<div class="m" id="e3" style="left:120px;top:760px;font-size:34px;font-weight:700;background:#15130F;color:#fff;padding:22px 30px">curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh</div>
+<div class="t" id="e4" style="left:120px;top:915px;font-size:56px">github.com/cufelix/roj</div>
+</div>
+<script>
+const tl = gsap.timeline({ paused: true });
+tl.fromTo("#e0",{clipPath:"inset(0% 0% 0% 0%)"},{clipPath:"inset(0% 0% 100% 0%)",duration:.5,ease:"power3.inOut"},0);
+tl.set("#lg",{scale:1.9},0);
+[[0,-700,200],[1,-500,-700],[2,300,-800],[3,0,900],[4,1700,-300],[5,900,900],[6,1600,500]].forEach(([i,x,y])=>
+tl.from("#lg .i"+i,{x:x,y:y,duration:.7,ease:"expo.out"},.3+i*.05));
+tl.from("#e1",{x:-90,opacity:0,duration:.5,ease:"expo.out"},.9);
+tl.from("#e2",{y:50,opacity:0,duration:.5,ease:"expo.out"},1.2);
+tl.from("#e3",{y:40,opacity:0,duration:.5,ease:"expo.out"},1.5);
+tl.from("#e4",{y:30,opacity:0,duration:.5,ease:"expo.out"},1.8);
+window.__timelines["end"] = tl;
+</script>
+</template>

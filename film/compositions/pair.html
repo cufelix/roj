@@ -1,0 +1,40 @@
+<template>
+<style>*{box-sizing:border-box}#root{position:absolute;inset:0;overflow:hidden;font-family:Inter;color:#15130F;background:#FFC629}
+.t{position:absolute;font-weight:800;letter-spacing:-.03em;line-height:1.02;white-space:nowrap}
+.m{position:absolute;font-family:'JetBrains Mono';white-space:pre;font-size:32px;line-height:1.5}
+.ink{position:absolute;inset:0;background:#15130F;color:#FFC629}
+.x{position:absolute;width:54px;height:62px;clip-path:polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);background:#15130F}
+.ink .x{background:#FFC629}.w{color:#fff}.d{opacity:.6}
+.chip{position:absolute;z-index:9;left:90px;top:640px;width:800px;padding:26px 30px;background:#fff;
+color:#15130F;font-family:'JetBrains Mono';font-size:27px;line-height:1.5;white-space:pre}</style>
+<div id="root" data-composition-id="pair" data-width="1920" data-height="1080" data-layout-allow-overflow data-layout-allow-overlap>
+<div class="t" id="p1" style="left:90px;top:90px;font-size:98px">Paste one line.</div>
+<div class="m" id="p2" style="left:90px;top:300px">curl -fsSL https://raw.githubusercontent.com
+  /cufelix/roj/main/install.sh | sh</div>
+<div class="m" id="p3" style="left:90px;top:440px">✓ roj 0.1.0 in ~/.local/bin
+✓ laptop is running</div>
+<div class="m" id="p4" style="left:90px;top:570px">Now run this on the other machine:</div>
+<div class="ink" style="clip-path:inset(0% 0% 0% 50%)">
+<div class="t" id="p5" style="left:1050px;top:90px;font-size:98px">Paste one there.</div>
+<div class="m" id="p6" style="left:1050px;top:500px">✓ roj 0.1.0 in ~/.local/bin
+✓ gpu is running</div>
+<div class="m w" id="p7" style="left:1050px;top:630px;font-size:64px;font-weight:700">✓ joined laptop</div>
+<div class="t" id="p8" style="left:1050px;top:915px;font-size:60px">No server. No account.</div></div>
+<div class="chip" id="chip">curl -fsSL https://raw.githubusercontent.com
+  …/install.sh | sh -s -- roj17b22706565…</div>
+</div>
+<script>
+const tl = gsap.timeline({ paused: true });
+tl.from("#p1",{y:60,opacity:0,duration:.5,ease:"expo.out"},0);
+tl.from("#p2",{y:30,opacity:0,duration:.4,ease:"expo.out"},.25);
+tl.from("#p3",{y:30,opacity:0,duration:.4,ease:"expo.out"},1.2);
+tl.from("#p4",{y:30,opacity:0,duration:.4,ease:"expo.out"},1.7);
+tl.from("#chip",{scale:.8,opacity:0,duration:.45,ease:"back.out(1.7)"},1.9);
+tl.to("#chip",{x:960,y:-350,duration:.7,ease:"power3.inOut"},3);
+tl.from("#p5",{y:60,opacity:0,duration:.5,ease:"expo.out"},3.4);
+tl.from("#p6",{y:30,opacity:0,duration:.4,ease:"expo.out"},4.2);
+tl.from("#p7",{y:30,opacity:0,duration:.4,ease:"expo.out"},4.7);
+tl.from("#p8",{y:40,opacity:0,duration:.5,ease:"expo.out"},5.2);
+window.__timelines["pair"] = tl;
+</script>
+</template>

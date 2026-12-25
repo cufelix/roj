@@ -1,0 +1,36 @@
+[package]
+name = "roj"
+version = "0.1.0"
+edition = "2024"
+description = "Let AI coding agents on different machines talk, hand off tasks and send huge datasets"
+license = "MIT"
+repository = "https://github.com/cufelix/roj"
+readme = "README.md"
+exclude = ["film", "docs", "assets"]
+keywords = ["ai-agents", "p2p", "file-transfer", "quic", "claude-code"]
+categories = ["command-line-utilities", "network-programming"]
+
+[dependencies]
+anyhow = "1"
+blake3 = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+fs4 = "0.13"
+gethostname = "1"
+getrandom = "0.3"
+# No portmapper: roj must not open ports on the user's router by itself.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }
+noq-proto = { version = "1.7", default-features = false }
+rayon = "1"
+ring = "0.17"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
