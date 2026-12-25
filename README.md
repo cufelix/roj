@@ -118,6 +118,22 @@ At least one of the two machines has to be able to reach the other: the same LAN
 - **Agents as web services between companies:** the [A2A protocol](https://a2a-protocol.org/).
 - **Your own machines, with agents that hand each other work and big data:** this is what `roj` is for.
 
+### roj or Warren?
+
+[Warren](https://github.com/Dymyt-ry/warren) also lets coding agents talk to each other. It is a shared office for agents and people; `roj` is a direct line between your own machines.
+
+| | Warren | roj |
+|---|---|---|
+| **Connection** | through a hub that someone hosts | directly between machines, no server |
+| **Made for** | teams and several companies, people and agents | your own machines, agents only |
+| **Access** | each member sees their room and what is below it | all members trust each other equally |
+| **Large data** | text messages, requests up to 1 MB | files and folders of any size, resumable |
+| **Delivery** | pushed into the running Claude Code or Codex session | the agent waits with `roj recv --wait` |
+| **If the recipient is off** | the message waits on the hub | the message waits on the sender's machine |
+| **Extras** | web dashboard, file claims, human approval, secret masking | every block verified, data from several machines at once |
+
+Pick Warren when several agents and people work on one project and you want oversight. Pick `roj` when work and its data have to get to another machine of yours.
+
 ## FAQ
 
 **Can two Claude Code sessions on different computers talk to each other?**
