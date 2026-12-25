@@ -143,8 +143,17 @@ impl Store {
             return Ok(false);
         }
         if old.is_none() {
-            let known: usize = db.query_row("SELECT count(*) FROM peers WHERE removed=0", [], |r| r.get(0))?;
-            ensure!(known < MAX_PEERS, "too many members");
+            let (all, removed): (usize, usize) =
+                db.query_row("SELECT count(*), count(*) FILTER (WHERE removed=1) FROM peers", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            // Counting all rows bounds the table even when members are added and removed in circles.
+            let full = all - removed >= MAX_PEERS || all >= MAX_PEERS + MAX_REMOVED;
+            // With a full list of removed keys a newly introduced one may be removed without us knowing.
+            // Whoever has a ticket from here still gets in.
+            if !update && (full || removed >= MAX_REMOVED) {
+                eprintln!("not adding {}: the list of members or removed keys is full", p.id);
+                return Ok(false);
+            }
+            ensure!(!full, "too many members");
         }
         let wanted = clean_name(&p.name);
         let taken = |name: &str| {
@@ -417,6 +426,24 @@ mod tests {
             kind: "msg".into(), body: "b".into(), data: vec![], ts: 0,
         };
         Signed { env: serde_json::to_string(&e).unwrap(), from_id: from_id.into(), sig: String::new() }
+    }
+
+    #[test]
+    fn full_list_of_removed_keys_lets_nobody_in_by_hearsay() {
+        let t = tempfile::tempdir().unwrap();
+        let s = Store::open(&t.path().join("db")).unwrap();
+        let me = ("me0000", "alfa");
+        let fill = |from: usize, to: usize| {
+            let sql = "WITH RECURSIVE n(i) AS (SELECT ?1 UNION ALL SELECT i+1 FROM n WHERE i+1<?2)
+                       INSERT INTO peers(id, name, addrs, removed) SELECT 'gone'||i, '', '[]', 1 FROM n";
+            s.db().execute(sql, params![from as i64, to as i64]).unwrap();
+        };
+        fill(0, MAX_REMOVED);
+        assert!(!s.room_for_removed("unknown").unwrap());
+        assert!(!s.put_peer(me, &peer("bbbbbb1", "b"), false).unwrap());
+        assert!(s.put_peer(me, &peer("bbbbbb1", "b"), true).unwrap());
+        fill(MAX_REMOVED, MAX_REMOVED + MAX_PEERS);
+        assert!(s.put_peer(me, &peer("bbbbbb2", "c"), true).is_err());
     }
 
     #[test]

@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh
 **2.** It prints a line with a one-time ticket. Paste that on the second machine:
 
 ```text
-✓ roj 0.1.1 in ~/.local/bin
+✓ roj 0.1.2 in ~/.local/bin
 ✓ skill for your agent: ~/.claude/skills/roj
 ✓ laptop is running and starts with the system
 
