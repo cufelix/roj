@@ -9,7 +9,7 @@ use bytes::Bytes;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
     endpoint::{
-        Connection, IdleTimeout, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
+        BindOpts, Connection, IdleTimeout, QuicTransportConfig, RecvStream, SendStream, VarInt, presets,
         transports::{Addr, PathSelection, PathSelectionContext, PathSelector},
     },
 };
@@ -262,6 +262,10 @@ impl Node {
             .transport_config(transport)
             .path_selector(Arc::new(LanFirst))
             .bind_addr(("0.0.0.0".parse::<std::net::Ipv4Addr>()?, port))
+            .map_err(|e| anyhow!("{e}"))?
+            // The same number, so that others can tell our lanes from a port somebody made up.
+            // It works without IPv6 too.
+            .bind_addr_with_opts((std::net::Ipv6Addr::UNSPECIFIED, port), BindOpts::default().set_is_required(false))
             .map_err(|e| anyhow!("{e}"))?
             .bind()
             .await
@@ -583,7 +587,7 @@ impl Node {
             *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)?;
         }
         let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).context("bad port")?;
-        ensure!(port_allowed(to, port, &own_nets()), "the lane leads to another port than QUIC");
+        ensure!(lane_allowed(to, port, &own_nets(), &own_ips()), "the lane leads elsewhere than QUIC");
         let keys = Keys::new(c, &lane, aes && v["aes"] == true)?;
         let s = timeout(Duration::from_secs(2), TcpStream::connect((to.ip(), port))).await??;
         Ok((s.into_std()?, lane, keys))
@@ -1236,14 +1240,31 @@ fn own_nets() -> Vec<IpNet> {
         .collect()
 }
 
-fn on_lan(ip: IpAddr, nets: &[IpNet]) -> bool {
-    nets.iter().any(|n| n.contains(&ip))
+/// Of all interfaces, tunnels included.
+fn own_ips() -> Vec<IpAddr> {
+    netdev::get_interfaces().iter().flat_map(|i| i.ip_addrs()).collect()
 }
 
-/// A peer behind a translating device shares its address with that device, so on our own network
-/// it may not choose the port. IPv6 has no translation, and there iroh's UDP port is a random one.
-fn port_allowed(quic: SocketAddr, tcp: u16, nets: &[IpNet]) -> bool {
-    quic.port() == tcp || quic.is_ipv6() || !on_lan(quic.ip(), nets)
+/// Other machines in our networks, and nodes on this one that talk over loopback.
+fn on_lan(ip: IpAddr, nets: &[IpNet]) -> bool {
+    ip.is_loopback() || nets.iter().any(|n| n.contains(&ip)) && nets.iter().all(|n| n.addr() != ip)
+}
+
+/// The peer has proven one UDP address and names a TCP port. Only a NAT in front of a public IPv4
+/// address is a reason for a different number, anywhere else it could be a service of somebody else.
+fn lane_allowed(quic: SocketAddr, tcp: u16, nets: &[IpNet], own: &[IpAddr]) -> bool {
+    let ip = quic.ip().to_canonical();
+    if own.contains(&ip) && !ip.is_loopback() {
+        return false;
+    }
+    let public = match ip {
+        IpAddr::V4(ip) => match ip.octets() {
+            [0 | 127 | 224.., ..] | [100, 64..=127, ..] | [192, 0, 0, _] | [198, 18 | 19, ..] => false,
+            _ => !ip.is_private() && !ip.is_link_local() && !ip.is_documentation(),
+        },
+        IpAddr::V6(_) => false,
+    };
+    tcp != 0 && (quic.port() == tcp || public && !nets.iter().any(|n| n.contains(&ip)))
 }
 
 /// "host", "1.2.3.4" and "fd7a::1" get our port, "host:123" stays.
@@ -1287,8 +1308,17 @@ mod tests {
         let home = dir.join(name);
         std::fs::create_dir_all(&home).unwrap();
         let addrs = vec!["127.0.0.1".into()];
-        let cfg = Config { home, name: name.into(), port: None, relay: "none".into(), addrs };
+        // Ports derived from keys collide now and then with this many nodes at once.
+        let port = std::net::UdpSocket::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+        let cfg = Config { home, name: name.into(), port: Some(port), relay: "none".into(), addrs };
         Node::start(cfg).await.unwrap()
+    }
+
+    /// Over loopback only: lanes don't go to this machine's other addresses.
+    fn local_invite(n: &Node) -> Ticket {
+        let mut t = n.invite(60).unwrap();
+        t.peer.addrs.retain(|a| a.starts_with("127."));
+        t
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1384,7 +1414,7 @@ mod tests {
         use std::io::{Read, Write};
         let t = tempfile::tempdir().unwrap();
         let (a, b) = (node(t.path(), "a").await, node(t.path(), "b").await);
-        b.join(a.invite(60).unwrap()).await.unwrap();
+        b.join(local_invite(&a)).await.unwrap();
         let file = t.path().join("f");
         std::fs::write(&file, vec![7; 3_000_000]).unwrap();
         let (id, share) = a.share_path(file).await.unwrap();
@@ -1433,18 +1463,51 @@ mod tests {
         ];
         assert!(best_first.map(|(ip, rtt)| rank(ip, rtt, &nets)).is_sorted());
 
-        let quic = |s: &str| s.parse::<SocketAddr>().unwrap();
-        assert!(port_allowed(quic("192.168.1.9:47200"), 47200, &nets));
-        assert!(!port_allowed(quic("192.168.1.1:47200"), 80, &nets), "a port of the peer's choice on our router");
-        assert!(port_allowed(quic("8.8.8.8:1024"), 47200, &nets), "mapped by a distant NAT, as before");
-        assert!(port_allowed(quic("[fd00::9]:1024"), 47200, &nets));
+        assert!(on_lan(ip("127.0.0.1").unwrap(), &nets) && !on_lan(ip("192.168.1.7").unwrap(), &nets));
+    }
+
+    #[test]
+    fn lanes_only_go_to_the_proven_port() {
+        let nets: Vec<IpNet> = ["192.168.1.7/24", "9.9.9.1/24", "fd00::7/64", "2001:db8::7/64"].map(|n| n.parse().unwrap()).into();
+        let own: Vec<IpAddr> = ["127.0.0.1", "192.168.1.7", "100.64.0.7", "fd00::7", "::1"].map(|n| n.parse().unwrap()).into();
+        // Address, allowed with the port of QUIC, allowed with another one.
+        for (ip, same, other) in [
+            ("8.8.8.8", true, true),
+            ("9.9.9.9", true, false), // public, but in our own network
+            ("192.168.1.1", true, false),
+            ("10.1.2.3", true, false),
+            ("172.17.0.1", true, false),
+            ("169.254.1.1", true, false),
+            ("100.64.0.9", true, false),
+            ("100.127.255.1", true, false),
+            ("100.128.0.1", true, true),
+            ("0.0.0.0", true, false),
+            ("224.0.0.1", true, false),
+            ("::ffff:10.1.2.3", true, false),
+            ("fd00::9", true, false),
+            ("fd7a:115c:a1e0::9", true, false),
+            ("fe80::9", true, false),
+            ("2001:db8::9", true, false),
+            ("2606:4700::1", true, false),
+            ("127.0.0.1", true, false),
+            ("::1", true, false),
+            ("192.168.1.7", false, false),
+            ("100.64.0.7", false, false),
+            ("fd00::7", false, false),
+            ("::ffff:192.168.1.7", false, false),
+        ] {
+            let quic = SocketAddr::new(ip.parse().unwrap(), 47200);
+            assert_eq!(lane_allowed(quic, 47200, &nets, &own), same, "{ip}, same port");
+            assert_eq!(lane_allowed(quic, 80, &nets, &own), other, "{ip}, other port");
+            assert!(!lane_allowed(quic, 0, &nets, &own));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_claimed_address_gets_no_tcp_connection() {
         let t = tempfile::tempdir().unwrap();
         let (a, b) = (node(t.path(), "a").await, node(t.path(), "b").await);
-        b.join(a.invite(60).unwrap()).await.unwrap();
+        b.join(local_invite(&a)).await.unwrap();
         let file = t.path().join("f");
         std::fs::write(&file, vec![7; 60_000_000]).unwrap();
         let (id, _) = a.share_path(file).await.unwrap();

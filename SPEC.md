@@ -48,8 +48,9 @@ The receiver therefore adds more paths:
 - **Otherwise, or if TCP doesn't get through, above 80 MB/s:** three more QUIC connections.
 
 TCP only goes to the IP address of the QUIC path in use, where the peer has proven its key, never to an address it merely claims.
-For an IPv4 address in our own network the port must be that of the QUIC path too, otherwise the lane is refused: behind a translating device
-the address belongs to that device as well, and a member must not choose a port on it.
+The port must be that of the QUIC path too, so a member cannot send others to a service of its choice. Only behind a public IPv4 address outside
+our own networks may it differ, because a NAT may map it. The machine's own addresses are refused, except loopback. UDP over IPv4 and IPv6 and TCP
+therefore use one port number. 0.2.0 has a random one for UDP over IPv6; data from it over IPv6 goes over QUIC.
 
 The TCP lane uses no cryptography of its own, only standard parts:
 
