@@ -36,7 +36,8 @@ Addresses: `agent@node`, `node` (its agent `main`), `#room`.
 Two nodes learn each other's addresses over the connection and iroh tries them. Of the paths that work, one is used and the machine that
 opened the connection closes the other direct ones. The order is: **an address inside the networks of our own interfaces**, any other
 address, a relay; within one kind the shorter round trip. So two machines on one LAN talk directly even when a VPN or a relay connects
-them too. Tunnel interfaces don't count as an own network. With 0.2.0 on the machine that opened the connection, iroh's own order applies,
+them too. Point-to-point tunnels such as Tailscale and WireGuard don't count as an own network,
+VPNs that imitate Ethernet do. With 0.2.0 on the machine that opened the connection, iroh's own order applies,
 which leaves a VPN path in place unless another is 5 ms faster.
 
 ### Fast lane

@@ -1504,26 +1504,41 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_claimed_address_gets_no_tcp_connection() {
+    async fn a_lying_member_cannot_point_a_lane_at_another_service() {
         let t = tempfile::tempdir().unwrap();
-        let (a, b) = (node(t.path(), "a").await, node(t.path(), "b").await);
-        b.join(local_invite(&a)).await.unwrap();
-        let file = t.path().join("f");
-        std::fs::write(&file, vec![7; 60_000_000]).unwrap();
-        let (id, _) = a.share_path(file).await.unwrap();
-
-        let victim = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let b = node(t.path(), "b").await;
+        let victim = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         victim.set_nonblocking(true).unwrap();
         let port = victim.local_addr().unwrap().port();
-        let own = own_nets().into_iter().map(|n| SocketAddr::new(n.addr(), port).to_string());
-        let addrs: Vec<String> = own.chain([format!("127.0.0.2:{port}")]).chain(a.me().addrs).collect();
-        b.learn(Peer { id: a.id.clone(), name: "a".into(), addrs }, true).unwrap();
-        assert!(b.store.peer(&a.id).unwrap().unwrap().addrs[0].ends_with(&port.to_string()));
 
-        let (s, ..) = b.open_lane(&b.conn(&a.id).unwrap(), &id).await.unwrap();
-        assert_eq!(s.peer_addr().unwrap().port(), a.port);
-        b.fetch(&id, &t.path().join("in"), |_| {}).await.unwrap();
+        // A member with a proven address that answers everything with a lane to somebody else's port.
+        let liar = Endpoint::builder(presets::Minimal)
+            .alpns(vec![ALPN.to_vec()])
+            .relay_mode(RelayMode::Disabled)
+            .bind_addr("127.0.0.1:0")
+            .unwrap()
+            .bind()
+            .await
+            .unwrap();
+        let at = liar.bound_sockets().into_iter().find(|a| a.is_ipv4()).unwrap();
+        let p = Peer { id: liar.id().to_string(), name: "liar".into(), addrs: vec![at.to_string()] };
+        tokio::spawn(async move {
+            while let Some(inc) = liar.accept().await {
+                tokio::spawn(async move {
+                    let c = inc.await.unwrap();
+                    while let Ok((mut s, mut r)) = c.accept_bi().await {
+                        let _: Value = read_frame(&mut r, MAX_FRAME).await.unwrap();
+                        write_frame(&mut s, &json!({"lane": "00".repeat(16), "port": port, "aes": false})).await.unwrap();
+                        s.finish().unwrap();
+                    }
+                });
+            }
+        });
+        b.learn(p.clone(), true).unwrap();
+        let c = b.dial(&p).await.unwrap();
+        let e = b.open_lane(&c, &"0".repeat(64)).await.map(|_| ()).unwrap_err();
         assert_eq!(victim.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "nobody may have come");
+        assert!(e.to_string().contains("elsewhere"), "{e}");
     }
 
     /// RFC 4648 base32 without padding, lower case.
