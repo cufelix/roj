@@ -67,13 +67,13 @@ pub fn private_dir(dir: &Path) -> Result<()> {
     let out = String::from_utf8_lossy(&out.stdout);
     let sid = out.trim().rsplit(',').next().unwrap_or("").trim_matches('"');
     ensure!(sid.starts_with("S-1-"), "cannot find out who the current user is");
-    // Whoever made it before us could have left a key in it that they know.
-    let content = fs::read_dir(dir)?.map(|e| Ok(e?.path())).collect::<Result<Vec<_>>>()?;
-    for p in std::iter::once(dir.to_path_buf()).chain(content) {
-        ensure!(!fs::symlink_metadata(&p)?.is_symlink(), "{} is a link, use the real folder", p.display());
-        let owner = owner(&p)?;
+    let ours = |p: &Path| -> Result<()> {
+        ensure!(!fs::symlink_metadata(p)?.is_symlink(), "{} is a link, use the real one", p.display());
+        let owner = owner(p)?;
         ensure!([sid, SYSTEM, ADMINS].contains(&&*owner), "{} belongs to somebody else ({owner})", p.display());
-    }
+        Ok(())
+    };
+    ours(dir)?;
     // P: nothing from the parent folder. This replaces the whole list, entries of others do not survive.
     let list = [sid, SYSTEM, ADMINS].map(|s| format!("(A;OICI;FA;;;{s})")).concat();
     let (list, name) = (wide(format!("D:P{list}").as_ref()), wide(dir.as_os_str()));
@@ -96,7 +96,8 @@ pub fn private_dir(dir: &Path) -> Result<()> {
         e
     };
     ensure!(e == 0, "cannot make {} private, is it on an NTFS disk? {}", dir.display(), Error::from_raw_os_error(e as i32));
-    Ok(())
+    // Only now that nobody else can add anything: they could have left a key here before, one that they know.
+    fs::read_dir(dir)?.try_for_each(|e| ours(&e?.path()))
 }
 
 /// Programs started from here on get none of the handles this one was given. Otherwise whoever reads our output,
