@@ -31,18 +31,25 @@ Addresses: `agent@node`, `node` (its agent `main`), `#room`.
 - Relays are **off** by default. Optional: `--relay n0` or `--relay https://your-own`. A relay sees who talks to whom and how much,
   not the content.
 
+### Which path
+
+Two nodes learn each other's addresses over the connection and iroh tries them. Of the paths that work, one is used and the machine that
+opened the connection closes the other direct ones. The order is: **an address inside the networks of our own interfaces**, any other
+address, a relay; within one kind the shorter round trip. So two machines on one LAN talk directly even when a VPN or a relay connects
+them too. Tunnel interfaces don't count as an own network. With 0.2.0 on the machine that opened the connection, iroh's own order applies,
+which leaves a VPN path in place unless another is 5 ms faster.
+
 ### Fast lane
 
 One QUIC connection is limited by one CPU core, because every small packet passes through the process. The cipher is not the limit.
 The receiver therefore adds more paths:
 
 - **Round trip under 5 ms or the same local network, and more than 10 MB/s:** four TCP connections to the same port number. The kernel handles packets, the process encrypts whole blocks.
-- **Both machines are in the same local network, but QUIC goes another way** (VPN, relay, or iroh stayed on a path that is not much slower):
-  the same four TCP connections, straight over the LAN and regardless of speed. The receiver tries at most eight of the addresses the source
-  gave in `hello`, all at once, and only those inside the networks of its own interfaces (tunnels don't count, its own addresses neither).
-  The address QUIC uses, if it is near, joins 0.3 s later. The first to answer wins and only that connection gets the lane number.
-  A member can therefore not send others to arbitrary machines, and a wrong machine that answers sees a number that is useless without the keys, and encrypted requests.
 - **Otherwise, or if TCP doesn't get through, above 80 MB/s:** three more QUIC connections.
+
+TCP only goes to the IP address of the QUIC path in use, where the peer has proven its key, never to an address it merely claims.
+For an IPv4 address in our own network the port must be that of the QUIC path too, otherwise the lane is refused: behind a translating device
+the address belongs to that device as well, and a member must not choose a port on it.
 
 The TCP lane uses no cryptography of its own, only standard parts:
 
