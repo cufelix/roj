@@ -76,7 +76,13 @@ impl N {
     }
     fn invite(&self, other: &N) {
         let t = self.run(&["invite"]);
-        other.run(&["join", t[0].as_str().unwrap()]);
+        // Really over loopback: fast lanes don't go to this machine's other addresses.
+        let hex = t[0].as_str().unwrap().strip_prefix("roj1").unwrap();
+        let raw: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let mut t: Value = serde_json::from_slice(&raw).unwrap();
+        t["peer"]["addrs"] = serde_json::json!([format!("127.0.0.1:{}", self.port)]);
+        let hex: String = t.to_string().bytes().map(|b| format!("{b:02x}")).collect();
+        other.run(&["join", &format!("roj1{hex}")]);
     }
     fn online(&self) -> usize {
         self.run(&["peers"]).iter().filter(|p| p["online"] == true).count()

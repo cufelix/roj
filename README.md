@@ -102,7 +102,7 @@ As fast as the network allows. 20 GB over a 1 Gbit link took **167 seconds**.
 
 <sub>Measured on 25 December 2026 between two containers on one laptop (Intel Core Ultra 7 258V) with the link shaped by <code>tc netem</code>. Includes disk and verifying every block. 3 GB per run, except the 20 GB one. Real hardware and Wi-Fi will differ.</sub>
 
-QUIC handles lossy, long-distance links well, but one connection is limited by one CPU core. On fast local links `roj` therefore adds a **fast lane**: plain kernel TCP carrying whole blocks sealed with AES-256-GCM, using one-time keys taken from the authenticated QUIC session. If TCP is blocked, it carries on over QUIC.
+QUIC handles lossy, long-distance links well, but one connection is limited by one CPU core. On fast local links `roj` therefore adds a **fast lane**: plain kernel TCP carrying whole blocks sealed with AES-256-GCM, using one-time keys taken from the authenticated QUIC session. If TCP is blocked, it carries on over QUIC. Two machines in the same local network use it straight over that network, even when they are also connected through Tailscale or another VPN.
 
 ## Security
 

@@ -27,16 +27,30 @@ Addresses: `agent@node`, `node` (its agent `main`), `#room`.
 - Congestion control is BBR. Unlike CUBIC it doesn't take every loss for congestion and doesn't fill queues.
 - The connection stays open, so a message costs one trip across the network. After an outage it is re-established;
   `hello` carries a number of the node's run, so dead connections are closed as soon as the other side restarts.
+  A node sends `hello` again when its addresses change, so others know them even if the connection survives the change.
 - Relays are **off** by default. Optional: `--relay n0` or `--relay https://your-own`. A relay sees who talks to whom and how much,
   not the content.
+
+### Which path
+
+Two nodes learn each other's addresses over the connection and iroh tries them. Of the paths that work, one is used and the machine that
+opened the connection closes the other direct ones. The order is: **an address inside the networks of our own interfaces**, any other
+address, a relay; within one kind the shorter round trip. So two machines on one LAN talk directly even when a VPN or a relay connects
+them too. Tunnel interfaces don't count as an own network. With 0.2.0 on the machine that opened the connection, iroh's own order applies,
+which leaves a VPN path in place unless another is 5 ms faster.
 
 ### Fast lane
 
 One QUIC connection is limited by one CPU core, because every small packet passes through the process. The cipher is not the limit.
 The receiver therefore adds more paths:
 
-- **Round trip under 5 ms and more than 10 MB/s:** four TCP connections to the same port number. The kernel handles packets, the process encrypts whole blocks.
+- **Round trip under 5 ms or the same local network, and more than 10 MB/s:** four TCP connections to the same port number. The kernel handles packets, the process encrypts whole blocks.
 - **Otherwise, or if TCP doesn't get through, above 80 MB/s:** three more QUIC connections.
+
+TCP only goes to the IP address of the QUIC path in use, where the peer has proven its key, never to an address it merely claims.
+The port must be that of the QUIC path too, so a member cannot send others to a service of its choice. Only behind a public IPv4 address outside
+our own networks may it differ, because a NAT may map it. The machine's own addresses are refused, except loopback. UDP over IPv4 and IPv6 and TCP
+therefore use one port number. 0.2.0 has a random one for UDP over IPv6; data from it over IPv6 goes over QUIC.
 
 The TCP lane uses no cryptography of its own, only standard parts:
 
@@ -120,6 +134,8 @@ The `roj` commands are a thin shell around this.
 ## 7. What v1 cannot do
 
 - Two nodes of which neither can reach the other need a relay. Nodes don't forward for them.
+- Two nodes that both got new addresses while they were not connected don't find each other on the LAN by themselves. A common VPN,
+  a relay or a new invite helps.
 - No permissions inside a mesh. A member is a member.
 - Partly fetched shares are not offered, only complete ones.
 - Symbolic links to folders are refused, links to files are stored as content.
