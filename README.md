@@ -14,7 +14,7 @@ Claude Code on your laptop hands a task and a 20 GB dataset to an agent on your 
 Encrypted peer to peer. One binary, no server, no account.
 
 [![Release](https://img.shields.io/github/v/release/cufelix/roj?style=flat-square&color=FFC629&labelColor=15130F)](https://github.com/cufelix/roj/releases/latest)
-![Linux and macOS](https://img.shields.io/badge/Linux%20·%20macOS-x86__64%20·%20arm64-FFC629?style=flat-square&labelColor=15130F)
+![Linux, macOS and Windows](https://img.shields.io/badge/Linux%20·%20macOS%20·%20Windows-one%20binary-FFC629?style=flat-square&labelColor=15130F)
 ![Rust](https://img.shields.io/badge/Rust-one%20binary-FFC629?style=flat-square&labelColor=15130F)
 [![License: MIT](https://img.shields.io/badge/license-MIT-FFC629?style=flat-square&labelColor=15130F)](LICENSE)
 
@@ -28,7 +28,13 @@ Encrypted peer to peer. One binary, no server, no account.
 curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh
 ```
 
-**2.** It prints a line with a one-time ticket. Paste that on the second machine:
+On Windows, in PowerShell (no administrator needed):
+
+```powershell
+irm https://raw.githubusercontent.com/cufelix/roj/main/install.ps1 | iex
+```
+
+**2.** It prints a line with a one-time ticket for each system. Paste the right one on the second machine:
 
 ```text
 ✓ roj 0.1.2 in ~/.local/bin
@@ -146,7 +152,7 @@ No. Tailscale is just one way for the machines to reach each other.
 No, it goes directly between your machines, unless you turn a relay on. Even then it is encrypted end to end.
 
 **Does it work on Windows?**
-There is no build and it is untested. WSL2 may work.
+Yes, natively, without WSL. It starts when you log in, not before. Windows Firewall blocks incoming connections by default: `setup` prints the one command an administrator has to run, or you create the ticket on another machine and only join from Windows.
 
 **What does the name mean?**
 *Roj* is Czech for a swarm of bees.

@@ -46,6 +46,23 @@ pub fn valid_name(s: &str) -> bool {
         && s != ".."
         && s.len() <= 255
         && !s.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+        && (cfg!(not(windows)) || windows_name(s))
+}
+
+/// Windows drops dots and spaces at the end, so "CLAUDE.md." would become the real thing,
+/// and opens a device instead of a file for names like NUL or com1.txt.
+fn windows_name(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let numbered = |p: &str| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str());
+    !s.ends_with(['.', ' ']) && !s.contains(['<', '>', '"', '|', '?', '*']) && !device && !numbered("COM") && !numbered("LPT")
+}
+
+/// Windows answers with `\\?\C:\dir`, which many programs do not understand.
+pub fn canonical(p: &Path) -> std::io::Result<PathBuf> {
+    let full = fs::canonicalize(p)?;
+    let short = full.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| s.as_bytes().get(1) == Some(&b':'));
+    Ok(short.map(PathBuf::from).unwrap_or(full))
 }
 
 /// Names that tools and agents read by themselves must not appear in a directory by surprise.
@@ -76,7 +93,7 @@ impl Manifest {
         let mut seen = HashSet::new();
         let mut total = 0u64;
         for f in &m.files {
-            ensure!(single || f.path.split('/').all(valid_name), "unsafe path {:?}", f.path);
+            ensure!(single || f.path.split('/').all(valid_name), "it contains {:?}, a name this system cannot store safely", f.path);
             ensure!(seen.insert(&f.path), "duplicate path {:?}", f.path);
             total = total.checked_add(f.size).context("size overflow")?;
         }
@@ -239,7 +256,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<FileEntry>) -> Result<()> {
 
 /// Hashes a file or directory on all cores.
 pub fn build(path: &Path) -> Result<Share> {
-    let root = fs::canonicalize(path).with_context(|| format!("no such path {}", path.display()))?;
+    let root = canonical(path).with_context(|| format!("no such path {}", path.display()))?;
     let name = match root.components().next_back() {
         Some(Component::Normal(n)) => n.to_str().context("name is not UTF-8")?.to_string(),
         _ => bail!("cannot share {}", root.display()),
@@ -323,5 +340,15 @@ mod tests {
         let files = ["a", "b"].map(|p| FileEntry { path: p.into(), size: u64::MAX, exec: false });
         let (id, raw) = Manifest { v: 1, name: "n".into(), files: files.into(), blocks: vec![] }.encode().unwrap();
         assert!(Manifest::decode(&id, &raw).is_err());
+    }
+
+    #[test]
+    fn names_that_mean_something_else_on_windows() {
+        for ok in ["a.txt", "console", "com10", "nul-1.csv", ".gitignore", "č e.md", "COM"] {
+            assert!(windows_name(ok), "{ok:?}");
+        }
+        for bad in ["CLAUDE.md.", "CLAUDE.md ", "nul", "NUL.txt", "con .log", "Com1", "lpt9.x", "COM¹", "a?", "a|b", "a*"] {
+            assert!(!windows_name(bad), "{bad:?}");
+        }
     }
 }

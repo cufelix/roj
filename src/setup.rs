@@ -8,32 +8,46 @@ use std::{
     time::Duration,
 };
 
-use crate::ask;
+use crate::{ask, data::canonical};
 
 const SKILL: &str = include_str!("../skill/roj/SKILL.md");
-pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh";
+const SOURCE: &str = "https://raw.githubusercontent.com/cufelix/roj/main";
+
+/// What to run on a machine that does not have roj yet.
+pub fn install_lines(ticket: &str) -> String {
+    format!(
+        "Linux, macOS:\n  curl -fsSL {SOURCE}/install.sh | sh -s -- {ticket}\n\n\
+         Windows, in PowerShell:\n  & ([scriptblock]::Create((irm {SOURCE}/install.ps1))) {ticket}"
+    )
+}
 
 /// How the node keeps running after this command ends.
 enum Runs {
     /// Started by the system, also after a reboot.
+    #[cfg_attr(windows, allow(dead_code))]
     Service,
+    /// Started when the user logs in.
+    #[cfg(windows)]
+    Login,
     /// Just a process, gone after a reboot.
+    #[cfg_attr(windows, allow(dead_code))]
     Process,
 }
 
 pub async fn setup(home: &Path, args: Vec<String>, ticket: Option<String>) -> Result<()> {
-    ensure!(cfg!(unix), "setup supports Linux and macOS, start the node yourself with: roj up");
     fs::create_dir_all(home)?;
-    let home = &home.canonicalize()?;
+    let home = &canonical(home)?;
     for dir in install_skill()? {
         eprintln!("✓ skill for your agent: {}", dir.display());
     }
     let before = first(home, json!({"cmd": "peers"})).await.is_ok();
-    let runs = start(home, args)?;
+    let runs = start(home, args).await?;
     let me = wait_up(home).await?;
     let name = me["name"].as_str().unwrap_or("roj");
     match runs {
         Runs::Service => eprintln!("✓ {name} is running and starts with the system"),
+        #[cfg(windows)]
+        Runs::Login => eprintln!("✓ {name} is running and starts when you log in"),
         Runs::Process if before => {
             eprintln!("! {name} was already running: stop that `roj up` and run this again to use a new version or options")
         }
@@ -41,11 +55,15 @@ pub async fn setup(home: &Path, args: Vec<String>, ticket: Option<String>) -> Re
             eprintln!("✓ {name} is running, but without a service manager: start `roj up` yourself after a reboot")
         }
     }
+    #[cfg(windows)]
+    if let Some(cmd) = crate::win::open_firewall()? {
+        eprintln!("! Windows Firewall may keep other machines out. Once, in PowerShell as administrator:\n  {cmd}");
+    }
     let Some(ticket) = ticket else {
         let t = first(home, json!({"cmd": "invite", "ttl": 3600})).await?;
         let t = t["ticket"].as_str().context("no ticket")?;
         eprintln!("\nNow run this on the other machine (works once, for one hour):\n");
-        println!("{INSTALL} -s -- {t}");
+        println!("{}", install_lines(t));
         eprintln!("\nAnother machine later: roj invite");
         return Ok(());
     };
@@ -64,14 +82,19 @@ pub async fn setup(home: &Path, args: Vec<String>, ticket: Option<String>) -> Re
 }
 
 /// Stops the service and takes back what setup wrote. The identity in `home` stays.
-pub fn remove(home: &Path) -> Result<()> {
-    let home = &home.canonicalize().context("nothing is set up here")?;
+pub async fn remove(home: &Path) -> Result<()> {
+    let home = &canonical(home).context("nothing is set up here")?;
     let s = service(home)?;
+    #[cfg(windows)]
+    {
+        stop(home).await?;
+        crate::win::close_firewall()?;
+    }
     if cfg!(target_os = "macos") {
         for domain in domains()? {
             quiet("launchctl", &["bootout", &format!("{domain}/{}", s.name)]);
         }
-    } else {
+    } else if cfg!(unix) {
         quiet("systemctl", &["--user", "disable", "--now", &s.name]);
     }
     if s.file.exists() {
@@ -96,7 +119,7 @@ fn user_home() -> Result<PathBuf> {
 fn skill_dirs() -> Result<Vec<PathBuf>> {
     let h = user_home()?;
     let agents = [".claude", ".codex"].iter().map(|d| h.join(d));
-    Ok(agents.filter(|d| d.is_dir()).map(|d| d.join("skills/roj")).collect())
+    Ok(agents.filter(|d| d.is_dir()).map(|d| d.join("skills").join("roj")).collect())
 }
 
 fn install_skill() -> Result<Vec<PathBuf>> {
@@ -116,7 +139,7 @@ struct Service {
 fn service(home: &Path) -> Result<Service> {
     let user = user_home()?;
     // A second node with its own home gets its own service.
-    let own = user.canonicalize().is_ok_and(|u| home == u.join(".roj"));
+    let own = canonical(&user).is_ok_and(|u| home == u.join(".roj"));
     let tail = match own {
         true => String::new(),
         false => format!("-{}", &blake3::hash(home.as_os_str().as_encoded_bytes()).to_hex()[..8]),
@@ -124,19 +147,26 @@ fn service(home: &Path) -> Result<Service> {
     Ok(if cfg!(target_os = "macos") {
         let name = format!("io.github.cufelix.roj{tail}");
         Service { file: user.join(format!("Library/LaunchAgents/{name}.plist")), name }
+    } else if cfg!(windows) {
+        let name = format!("roj{tail}.cmd");
+        let dir = std::env::var_os("APPDATA").context("APPDATA is not set")?;
+        Service { file: Path::new(&dir).join(r"Microsoft\Windows\Start Menu\Programs\Startup").join(&name), name }
     } else {
         let name = format!("roj{tail}.service");
         Service { file: user.join(".config/systemd/user").join(&name), name }
     })
 }
 
-/// These go into a unit file and a plist. Refusing odd characters is simpler than two kinds of escaping.
+/// These go into a unit file, a plist or a batch file. Refusing odd characters is simpler than three kinds of escaping.
 fn plain(s: &str) -> Result<&str> {
-    let ok = !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || " /._-:@+,[]~".contains(c));
+    // Paths on Windows need the backslash. At the end it would escape the quote after it.
+    let good = |c: char| c.is_alphanumeric() || " /._-:@+,[]~".contains(c) || (cfg!(windows) && c == '\\');
+    let ok = !s.is_empty() && !s.ends_with('\\') && s.chars().all(good);
     ensure!(ok, "{s:?} contains characters a service file cannot hold safely");
     Ok(s)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn unit(cmd: &[String]) -> Result<String> {
     let cmd = cmd.iter().map(|a| Ok(format!("\"{}\"", plain(a)?))).collect::<Result<Vec<_>>>()?.join(" ");
     Ok(format!(
@@ -145,6 +175,7 @@ fn unit(cmd: &[String]) -> Result<String> {
     ))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn plist(name: &str, cmd: &[String], log: &str) -> Result<String> {
     let args = cmd.iter().map(|a| Ok(format!("<string>{}</string>", plain(a)?))).collect::<Result<Vec<_>>>()?.concat();
     let log = plain(log)?;
@@ -156,7 +187,47 @@ fn plist(name: &str, cmd: &[String], log: &str) -> Result<String> {
     ))
 }
 
-fn start(home: &Path, args: Vec<String>) -> Result<Runs> {
+/// Lies in the Startup folder. The code page is for user names that are not plain English.
+#[cfg(any(windows, test))]
+fn batch(cmd: &[String]) -> Result<String> {
+    let cmd = cmd.iter().map(|a| Ok(format!("\"{}\"", plain(a)?))).collect::<Result<Vec<_>>>()?.join(" ");
+    Ok(format!("@chcp 65001 >nul\r\n@{cmd}\r\n"))
+}
+
+/// Ends the node that uses this home, if there is one.
+#[cfg(windows)]
+async fn stop(home: &Path) -> Result<()> {
+    let _ = first(home, json!({"cmd": "stop"})).await;
+    let Ok(lock) = fs::File::open(home.join("lock")) else { return Ok(()) };
+    for _ in 0..150 {
+        if lock.try_lock().is_ok() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    bail!("the running node does not stop, end roj.exe in Task Manager")
+}
+
+#[cfg(windows)]
+async fn start(home: &Path, args: Vec<String>) -> Result<Runs> {
+    let s = service(home)?;
+    let text = |p: &Path| p.to_str().map(String::from).context("path is not UTF-8");
+    // Running setup again, for example to update or to join, keeps the options given the first time.
+    if !args.is_empty() || !s.file.exists() {
+        let exe = text(&std::env::current_exe()?)?;
+        let mut cmd = vec![exe, "--home".into(), text(home)?, "up".into(), "--detach".into()];
+        cmd.extend(args);
+        fs::create_dir_all(s.file.parent().context("no parent")?)?;
+        fs::write(&s.file, batch(&cmd)?)?;
+    }
+    stop(home).await?;
+    crate::win::keep_handles_from_children();
+    ensure!(quiet(s.file.to_str().context("path is not UTF-8")?, &[]), "cannot run {}", s.file.display());
+    Ok(Runs::Login)
+}
+
+#[cfg(not(windows))]
+async fn start(home: &Path, args: Vec<String>) -> Result<Runs> {
     let s = service(home)?;
     let text = |p: &Path| p.to_str().map(String::from).context("path is not UTF-8");
     let mut cmd = vec![text(&std::env::current_exe()?)?, "--home".into(), text(home)?, "up".into()];
@@ -190,6 +261,7 @@ fn quiet(cmd: &str, args: &[&str]) -> bool {
     c.status().is_ok_and(|s| s.success())
 }
 
+#[cfg(not(windows))]
 fn systemd(s: &Service) -> bool {
     let ok = quiet("systemctl", &["--user", "daemon-reload"])
         && quiet("systemctl", &["--user", "enable", &s.name])
@@ -207,6 +279,7 @@ fn domains() -> Result<[String; 2]> {
     Ok([format!("gui/{uid}"), format!("user/{uid}")])
 }
 
+#[cfg(not(windows))]
 fn launchd(s: &Service) -> Result<bool> {
     let file = s.file.to_str().context("path is not UTF-8")?;
     let domains = domains()?;
@@ -234,7 +307,7 @@ async fn first(home: &Path, req: Value) -> Result<Value> {
 
 async fn wait_up(home: &Path) -> Result<Value> {
     let mut last = None;
-    for _ in 0..50 {
+    for _ in 0..150 {
         match first(home, json!({"cmd": "peers"})).await {
             Ok(v) => return Ok(v),
             Err(e) => last = Some(e),
@@ -254,6 +327,7 @@ mod tests {
         assert!(unit(&cmd("mac")).unwrap().contains("ExecStart=\"/home/me/my bin/roj\" \"up\" \"mac\"\n"));
         assert!(plist("x", &cmd("https://relay.example:443/"), "/l").is_ok());
         for bad in ["a\"b", "a\nExecStart=/bin/sh", "%h", "$HOME", "a</string>", "a\\", "&", ""] {
+            assert!(batch(&cmd(bad)).is_err());
             assert!(unit(&cmd(bad)).is_err() && plist("x", &cmd(bad), "/l").is_err(), "{bad:?}");
         }
     }

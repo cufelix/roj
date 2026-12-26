@@ -258,10 +258,11 @@ impl Node {
             .await
             .with_context(|| format!("cannot use UDP port {port}, try another with --port"))?;
         // Without it everything still works, only slower on very fast networks.
-        let tcp = match TcpListener::bind(("::", port)).await {
-            Ok(l) => Some(l),
-            Err(_) => TcpListener::bind(("0.0.0.0", port)).await.ok(),
-        };
+        // Where "::" also covers IPv4 the second one just fails, on Windows both are needed.
+        let mut tcp = vec![];
+        for any in ["::", "0.0.0.0"] {
+            tcp.extend(TcpListener::bind((any, port)).await);
+        }
         let node = Arc::new(Self {
             id: ep.id().to_string(),
             name: cfg.name,
@@ -283,12 +284,12 @@ impl Node {
             relays,
             lane_slots: Default::default(),
             all_lanes: Arc::new(Semaphore::new(MAX_LANES_ALL)),
-            tcp_port: if tcp.is_some() { port } else { 0 },
+            tcp_port: if !tcp.is_empty() { port } else { 0 },
             changed: watch::Sender::new(0),
             roster: AtomicU64::new(1),
         });
         node.spawn_peers()?;
-        if let Some(l) = tcp {
+        for l in tcp {
             tokio::spawn(node.clone().accept_lanes(l));
         }
         let n = node.clone();
@@ -891,22 +892,23 @@ impl Node {
                 let try_it = async {
                     let req = Req::Manifest { id: id.into() };
                     let (_, mut r) = timeout(Duration::from_secs(60), call(&c, &req)).await??;
-                    Manifest::decode(id, &read_all(&mut r, MAX_MANIFEST).await?)
+                    read_all(&mut r, MAX_MANIFEST).await
                 };
-                if let Ok(m) = try_it.await {
-                    got = Some(m);
+                // What matches the id is the same from everyone, so if we cannot accept it, asking on is pointless.
+                got = try_it.await.ok().filter(|raw| blake3::hash(raw).to_hex().as_str() == id);
+                if got.is_some() {
                     break;
                 }
             }
-            if let Some(m) = got {
-                break m;
+            if let Some(raw) = got {
+                break Manifest::decode(id, &raw)?;
             }
             ensure!(waiting.elapsed() < STALL, "nobody online has this share");
             progress(json!({"waiting": "nobody online has this share"}));
             tokio::time::sleep(Duration::from_secs(3)).await;
         };
         tokio::fs::create_dir_all(dir).await?;
-        let dir = tokio::fs::canonicalize(dir).await?;
+        let dir = crate::data::canonical(dir)?;
         let target = dir.join(&manifest.name);
         ensure!(!target.exists(), "{} already exists", target.display());
         let part = dir.join(format!(".{}.{}.part", manifest.name, &id[..8]));

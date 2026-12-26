@@ -4,6 +4,8 @@ mod lane;
 mod node;
 mod setup;
 mod store;
+#[cfg(windows)]
+mod win;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
@@ -74,6 +76,10 @@ enum Cmd {
         /// none, n0 (public relays by n0.computer) or the URL of your own iroh relay
         #[arg(long, env = "ROJ_RELAY", default_value = "none")]
         relay: String,
+        /// Run in the background
+        #[cfg(windows)]
+        #[arg(long)]
+        detach: bool,
     },
     /// Print a one-time ticket that lets one machine in
     Invite {
@@ -178,7 +184,7 @@ async fn run(cli: Cli) -> Result<()> {
         Ok(s)
     };
     let mut req = match cli.cmd {
-        Cmd::Setup { remove: true, .. } => return setup::remove(&home),
+        Cmd::Setup { remove: true, .. } => return setup::remove(&home).await,
         Cmd::Setup { ticket, name, port, addr, relay, .. } => {
             let one = |flag: &str, v: Option<String>| v.map(|v| [format!("--{flag}"), v]).into_iter().flatten();
             let args = one("name", name.map(|n| store::clean_name(&n)))
@@ -188,7 +194,9 @@ async fn run(cli: Cli) -> Result<()> {
                 .collect();
             return setup::setup(&home, args, ticket).await;
         }
-        Cmd::Up { name, port, addr, relay } => {
+        #[cfg(windows)]
+        Cmd::Up { detach: true, .. } => return win::detach(&home),
+        Cmd::Up { name, port, addr, relay, .. } => {
             let name = name.unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
             // "mac.local" is the machine "mac".
             let name = store::clean_name(name.split('.').next().unwrap_or(&name));
@@ -240,7 +248,7 @@ async fn client(home: &Path, req: Value) -> Result<()> {
     ask(home, req, |v| match (&v["progress"], v["ticket"].as_str()) {
         (Value::Null, Some(t)) => {
             println!("{t}");
-            eprintln!("\nOn the other machine: roj join TICKET\nWithout roj there yet: {} -s -- TICKET", setup::INSTALL);
+            eprintln!("\nOn the other machine: roj join TICKET\nWithout roj there yet:\n\n{}", setup::install_lines(t));
         }
         (Value::Null, None) => println!("{v}"),
         (p, _) => eprintln!("{p}"),
@@ -286,6 +294,8 @@ async fn serve(cfg: Config) -> Result<()> {
     std::fs::create_dir_all(&cfg.home)?;
     #[cfg(unix)]
     std::fs::set_permissions(&cfg.home, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    #[cfg(windows)]
+    win::private_dir(&cfg.home)?;
     let lock = std::fs::File::create(cfg.home.join("lock"))?;
     ensure!(lock.try_lock().is_ok(), "a node already runs with {}", cfg.home.display());
     let home = cfg.home.clone();
@@ -365,6 +375,13 @@ async fn command(node: &Arc<Node>, req: &Value, out: &Out) -> Result<()> {
     let agent = s("agent");
     node.store.touch_agent(&agent)?;
     match s("cmd").as_str() {
+        "stop" => {
+            say(json!({"stopping": node.name}));
+            tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                std::process::exit(0);
+            });
+        }
         "invite" => {
             let t = node.invite(req["ttl"].as_u64().unwrap_or(3600).min(30 * 86400))?;
             say(json!({"ticket": encode_ticket(&t)?}));

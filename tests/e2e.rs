@@ -117,8 +117,17 @@ fn dataset(dir: &Path, mib: usize) -> PathBuf {
 }
 
 fn same(a: &Path, b: &Path) {
-    let ok = Command::new("diff").arg("-r").args([a, b]).status().unwrap().success();
-    assert!(ok, "{} and {} differ", a.display(), b.display());
+    if a.is_dir() {
+        let names = |p: &Path| {
+            let mut n: Vec<_> = fs::read_dir(p).unwrap().map(|e| e.unwrap().file_name()).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(a), names(b));
+        names(a).iter().for_each(|n| same(&a.join(n), &b.join(n)));
+    } else {
+        assert!(fs::read(a).unwrap() == fs::read(b).unwrap(), "{} and {} differ", a.display(), b.display());
+    }
 }
 
 #[test]
@@ -259,8 +268,11 @@ fn works_when_tcp_is_blocked() {
 
 /// Bytes really allocated on disk.
 fn used(p: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    fs::metadata(p).map_or(0, |m| m.blocks() * 512)
+    #[cfg(unix)]
+    return fs::metadata(p).map_or(0, |m| std::os::unix::fs::MetadataExt::blocks(&m) * 512);
+    // Windows reserves everything at once, so count what is not empty.
+    #[cfg(windows)]
+    return fs::read(p).map_or(0, |d| d.iter().filter(|b| **b != 0).count() as u64);
 }
 
 #[test]
