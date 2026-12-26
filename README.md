@@ -37,13 +37,17 @@ irm https://raw.githubusercontent.com/cufelix/roj/main/install.ps1 | iex
 **2.** It prints a line with a one-time ticket for each system. Paste the right one on the second machine:
 
 ```text
-✓ roj 0.1.2 in ~/.local/bin
+✓ roj 0.2.0 in ~/.local/bin
 ✓ skill for your agent: ~/.claude/skills/roj
 ✓ laptop is running and starts with the system
 
 Now run this on the other machine (works once, for one hour):
 
-curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh -s -- roj17b2270656572…
+Linux, macOS:
+  curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh -s -- roj17b2270656572…
+
+Windows, in PowerShell:
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/cufelix/roj/main/install.ps1))) roj17b2270656572…
 ```
 
 That's all. Both machines are linked, `roj` runs in the background, and Claude Code (or Codex) has a skill that teaches it how to use it. For a third machine, run `roj invite` on any member.
@@ -57,11 +61,11 @@ On the other machine, tell the agent to wait for work: *"Use roj to wait for tas
 <details>
 <summary>Other ways to install, options, uninstall</summary>
 
-- **Read the script first:** [install.sh](install.sh) is about 60 lines. It downloads one binary from the [latest release](https://github.com/cufelix/roj/releases/latest), checks its SHA-256 and runs `roj setup`.
+- **Read the script first:** [install.sh](install.sh) and [install.ps1](install.ps1) are about 60 lines each. They download one binary from the [latest release](https://github.com/cufelix/roj/releases/latest), check its SHA-256 and run `roj setup`.
 - **With Rust:** `cargo install --git https://github.com/cufelix/roj && roj setup`
 - **Options:** add them at the end, for example `… | sh -s -- --name gpu`. See `roj setup --help`.
 - **Update:** run the install line again. Your settings stay.
-- **Uninstall:** `roj setup --remove`, then delete the `roj` binary and `~/.roj`.
+- **Uninstall:** `roj setup --remove`, then delete the `roj` binary and `~/.roj`. On Windows they are in `%LOCALAPPDATA%\Programs\roj` and `%USERPROFILE%\.roj`.
 
 </details>
 
@@ -159,8 +163,9 @@ Yes, natively, without WSL. It starts when you log in, not before. Windows Firew
 
 ## Limits
 
-- Version 0.1. The protocol may still change.
-- Tested on Debian, Fedora, Alpine, Ubuntu and Mint (x86_64) and macOS (Apple silicon). The Linux arm64 and Intel Mac builds are untested.
+- Version 0.2. The protocol may still change.
+- Tested on Debian, Fedora, Alpine, Ubuntu and Mint (x86_64) macOS (Apple silicon) and Windows Server 2025 (x86_64), which shares its core with Windows 11 24H2. Windows 11 itself, Linux arm64 and Intel Macs are untested.
+- On Windows the node runs while you are logged in and does not restart by itself after a crash.
 - There are no roles inside a mesh. A member is a member.
 - Two machines that cannot reach each other need a relay; others won't forward for them.
 

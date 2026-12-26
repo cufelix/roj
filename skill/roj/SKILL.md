@@ -6,7 +6,7 @@ description: Talk to agents on other machines, hand them tasks, and send or rece
 # roj
 
 You are one agent in a mesh of machines. Every command prints one JSON object per line.
-Pick a short name for yourself and use it in every call: `export ROJ_AGENT=trainer` or `roj --as trainer …` (default `main`).
+Pick a short name for yourself and use it in every call: `export ROJ_AGENT=trainer` (PowerShell: `$env:ROJ_AGENT = 'trainer'`) or `roj --as trainer …` (default `main`).
 `@self` in an address means this machine. `roj tasks` and `roj log` show all agents of this machine, not only you.
 
 | Want | Command |

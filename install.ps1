@@ -14,7 +14,7 @@ function Install-Roj {
     $file = 'roj-windows-x86_64.exe'
     $url = if ($env:ROJ_URL) { $env:ROJ_URL } else { 'https://github.com/cufelix/roj/releases/latest/download' }
     $dir = if ($env:ROJ_BIN_DIR) { $env:ROJ_BIN_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\roj' }
-    New-Item -ItemType Directory -Force $dir | Out-Null
+    $dir = (New-Item -ItemType Directory -Force $dir).FullName
     $exe = Join-Path $dir 'roj.exe'
     $new = Join-Path $dir 'roj.new.exe'
     $sums = Join-Path $dir 'SHA256SUMS'
@@ -28,8 +28,9 @@ function Install-Roj {
         if (-not $want -or $want -ne $have) { throw "roj: checksum of $file does not match, nothing was installed" }
         # A running program cannot be overwritten, but it can be renamed.
         Get-ChildItem $dir -Filter 'roj.old*.exe' | Remove-Item -Force -ErrorAction SilentlyContinue
-        if (Test-Path $exe) { Move-Item $exe (Join-Path $dir "roj.old$(Get-Random).exe") }
-        Move-Item $new $exe
+        $old = Join-Path $dir "roj.old$(Get-Random).exe"
+        if (Test-Path $exe) { Move-Item $exe $old }
+        try { Move-Item $new $exe } catch { if (Test-Path $old) { Move-Item $old $exe }; throw }
     } finally {
         Remove-Item $new, $sums -Force -ErrorAction SilentlyContinue
     }
