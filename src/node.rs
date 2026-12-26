@@ -1231,9 +1231,15 @@ fn rank(ip: Option<IpAddr>, rtt: Duration, nets: &[IpNet]) -> (u8, Duration) {
     }
 }
 
+/// Windows also asks the router for its hardware address, which takes seconds when it does not answer.
+/// The other tasks must not wait for that.
+fn interfaces() -> Vec<netdev::Interface> {
+    tokio::task::block_in_place(netdev::get_interfaces)
+}
+
 /// Networks this machine is directly in. Tailscale, WireGuard and other tunnels have no broadcast.
 fn own_nets() -> Vec<IpNet> {
-    netdev::get_interfaces()
+    interfaces()
         .iter()
         .filter(|i| i.is_up() && i.is_broadcast() && !i.is_point_to_point())
         .flat_map(|i| i.ip_addrs_with_prefix())
@@ -1242,7 +1248,7 @@ fn own_nets() -> Vec<IpNet> {
 
 /// Of all interfaces, tunnels included.
 fn own_ips() -> Vec<IpAddr> {
-    netdev::get_interfaces().iter().flat_map(|i| i.ip_addrs()).collect()
+    interfaces().iter().flat_map(|i| i.ip_addrs()).collect()
 }
 
 /// Other machines in our networks, and nodes on this one that talk over loopback.
