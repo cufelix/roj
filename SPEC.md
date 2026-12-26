@@ -27,6 +27,7 @@ Addresses: `agent@node`, `node` (its agent `main`), `#room`.
 - Congestion control is BBR. Unlike CUBIC it doesn't take every loss for congestion and doesn't fill queues.
 - The connection stays open, so a message costs one trip across the network. After an outage it is re-established;
   `hello` carries a number of the node's run, so dead connections are closed as soon as the other side restarts.
+  A node sends `hello` again when its addresses change, so others know them even if the connection survives the change.
 - Relays are **off** by default. Optional: `--relay n0` or `--relay https://your-own`. A relay sees who talks to whom and how much,
   not the content.
 
@@ -35,7 +36,12 @@ Addresses: `agent@node`, `node` (its agent `main`), `#room`.
 One QUIC connection is limited by one CPU core, because every small packet passes through the process. The cipher is not the limit.
 The receiver therefore adds more paths:
 
-- **Round trip under 5 ms and more than 10 MB/s:** four TCP connections to the same port number. The kernel handles packets, the process encrypts whole blocks.
+- **Round trip under 5 ms or the same local network, and more than 10 MB/s:** four TCP connections to the same port number. The kernel handles packets, the process encrypts whole blocks.
+- **Both machines are in the same local network, but QUIC goes another way** (VPN, relay, or iroh stayed on a path that is not much slower):
+  the same four TCP connections, straight over the LAN and regardless of speed. The receiver tries at most eight of the addresses the source
+  gave in `hello`, all at once, and only those inside the networks of its own interfaces (tunnels don't count, its own addresses neither).
+  The address QUIC uses, if it is near, joins 0.3 s later. The first to answer wins and only that connection gets the lane number.
+  A member can therefore not send others to arbitrary machines, and a wrong machine that answers sees a number that is useless without the keys, and encrypted requests.
 - **Otherwise, or if TCP doesn't get through, above 80 MB/s:** three more QUIC connections.
 
 The TCP lane uses no cryptography of its own, only standard parts:
@@ -120,6 +126,8 @@ The `roj` commands are a thin shell around this.
 ## 7. What v1 cannot do
 
 - Two nodes of which neither can reach the other need a relay. Nodes don't forward for them.
+- Two nodes that both got new addresses while they were not connected don't find each other on the LAN by themselves. A common VPN,
+  a relay or a new invite helps.
 - No permissions inside a mesh. A member is a member.
 - Partly fetched shares are not offered, only complete ones.
 - Symbolic links to folders are refused, links to files are stored as content.

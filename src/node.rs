@@ -10,10 +10,12 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
     endpoint::{Connection, IdleTimeout, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
 };
+use netdev::ipnet::IpNet;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -45,6 +47,9 @@ const NEAR_SPEED: f64 = 10.0;
 /// TCP pays off on short clean paths. Over long ones BBR in QUIC copes with loss better.
 // ponytail: fixed limit, measure both and keep the faster if a path ever contradicts it.
 const TCP_RTT: Duration = Duration::from_millis(5);
+/// Addresses in our own network tried for one source, and the head start they get.
+const MAX_LAN: usize = 8;
+const LAN_FIRST: Duration = Duration::from_millis(300);
 /// Lanes one peer may have, promised and open together. Each open one occupies a thread.
 const MAX_LANES: usize = 16;
 /// All peers together, well below the 512 threads that also read and write files.
@@ -555,16 +560,18 @@ impl Node {
         }
     }
 
-    async fn open_lane(&self, c: &Connection, id: &str) -> Result<(std::net::TcpStream, LaneId, Keys)> {
-        let ip = c
-            .paths()
-            .iter()
-            .find(|p| p.is_selected())
-            .and_then(|p| match p.remote_addr() {
-                TransportAddr::Ip(a) => Some(a.ip()),
-                _ => None,
-            })
-            .context("no direct path")?;
+    /// Where a fast lane to this peer may lead.
+    async fn ways(&self, peer: &str, c: &Connection) -> Result<Ways> {
+        let used = c.paths().iter().find(|p| p.is_selected()).and_then(|p| match p.remote_addr() {
+            TransportAddr::Ip(a) => Some((a.ip().to_canonical(), p.rtt())),
+            _ => None,
+        });
+        let addrs = self.store.peer(peer)?.map(|p| p.addrs).unwrap_or_default();
+        let nets = tokio::task::spawn_blocking(own_nets).await?;
+        Ok(choose_ways(&addrs, used, &nets))
+    }
+
+    async fn open_lane(&self, c: &Connection, id: &str, (lan, used): &Ways) -> Result<(std::net::TcpStream, LaneId, Keys)> {
         let aes = lane::has_aes();
         let (v, _) = timeout(JOIN_TIME, call(c, &Req::Lane { id: id.into(), aes })).await??;
         let hex = v["lane"].as_str().filter(|h| h.len() == 32 && h.is_ascii()).context("bad lane")?;
@@ -574,8 +581,22 @@ impl Node {
         }
         let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).context("bad port")?;
         let keys = Keys::new(c, &lane, aes && v["aes"] == true)?;
-        let s = timeout(Duration::from_secs(2), TcpStream::connect((ip, port))).await??;
-        Ok((s.into_std()?, lane, keys))
+        // All at once, so an address where nobody answers costs nothing. Only the caller sends
+        // something, on the one connection that is left: these keys must not be used twice.
+        let mut race = JoinSet::new();
+        let head_start = if lan.is_empty() { Duration::ZERO } else { LAN_FIRST };
+        for (ip, wait) in lan.iter().map(|ip| (*ip, Duration::ZERO)).chain(used.map(|ip| (ip, head_start))) {
+            race.spawn(async move {
+                tokio::time::sleep(wait).await;
+                timeout(Duration::from_secs(2), TcpStream::connect((ip, port))).await
+            });
+        }
+        while let Some(r) = race.join_next().await {
+            if let Ok(Ok(s)) = r? {
+                return Ok((s.into_std()?, lane, keys));
+            }
+        }
+        bail!("no answer over TCP")
     }
 
     fn learn(self: &Arc<Self>, mut p: Peer, update: bool) -> Result<()> {
@@ -641,7 +662,7 @@ impl Node {
     async fn peer_loop(self: &Arc<Self>, id: &str) {
         let mut wake = self.changed.subscribe();
         let mut backoff = 1;
-        let mut greeted = (0, 0);
+        let mut greeted = (0, 0, vec![]);
         loop {
             wake.borrow_and_update();
             let Ok(Some(peer)) = self.store.peer(id) else { return };
@@ -663,7 +684,8 @@ impl Node {
                 },
             };
             backoff = 1;
-            let now = (c.stable_id(), self.roster.load(Ordering::Relaxed));
+            // Peers must hear about new addresses while there still is a way to tell them.
+            let now = (c.stable_id(), self.roster.load(Ordering::Relaxed), self.me().addrs);
             if now != greeted && self.greet(&c).await.is_ok() {
                 greeted = now;
             }
@@ -974,7 +996,7 @@ impl Node {
         // Set to true to send the QUIC workers of a source home.
         let mut stop: HashMap<String, Arc<AtomicBool>> = HashMap::new();
         // Judged before the transfer starts, load makes every path look long.
-        let mut near: HashSet<String> = HashSet::new();
+        let mut near: HashMap<String, Ways> = HashMap::new();
         let mut no_tcp: HashSet<String> = HashSet::new();
         // Sources that ever got a fast lane, for the report.
         let mut fast: HashSet<String> = HashSet::new();
@@ -999,19 +1021,27 @@ impl Node {
                     for peer in active.keys().filter(|p| !widened.contains(*p)).cloned().collect::<Vec<_>>() {
                         let n = lock(&done).get(&peer).map_or(0, |d| d.0);
                         let speed = (n as u64 * BLOCK) as f64 / secs / 1e6;
-                        let near = self.conn(&peer).filter(|_| near.contains(&peer) && !no_tcp.contains(&peer));
-                        if speed > if near.is_some() { NEAR_SPEED } else { LANE_SPEED } {
+                        let near = near.get(&peer).filter(|w| **w != Ways::default() && !no_tcp.contains(&peer)).cloned().zip(self.conn(&peer));
+                        // How fast the detour is says nothing about the LAN.
+                        let away = near.as_ref().is_some_and(|((lan, _), _)| !lan.is_empty());
+                        if away || speed > if near.is_some() { NEAR_SPEED } else { LANE_SPEED } {
                             let mut lanes = vec![];
-                            if let Some(c) = &near {
+                            if let Some((mut ways, c)) = near.clone() {
                                 for _ in 0..LANES {
-                                    match self.open_lane(c, id).await {
-                                        Ok(l) => lanes.push((l, c.clone())),
+                                    match self.open_lane(&c, id, &ways).await {
+                                        Ok(l) => {
+                                            ways = (vec![], l.0.peer_addr().ok().map(|a| a.ip()));
+                                            lanes.push((l, c.clone()));
+                                        }
                                         Err(_) => break,
                                     }
                                 }
                             }
-                            if lanes.is_empty() && near.is_some() {
+                            if let Some((_, c)) = near.filter(|_| lanes.is_empty()) {
                                 no_tcp.insert(peer.clone());
+                                if away {
+                                    fresh.push((peer.clone(), c));
+                                }
                                 if speed <= LANE_SPEED {
                                     continue;
                                 }
@@ -1057,13 +1087,16 @@ impl Node {
                         }
                     }
                     for (peer, c) in fresh {
-                        if !active.contains_key(&peer) && c.paths().iter().any(|p| p.is_selected() && p.rtt() < TCP_RTT) {
-                            near.insert(peer.clone());
+                        if !active.contains_key(&peer) {
+                            near.insert(peer.clone(), self.ways(&peer, &c).await?);
                         }
-                        *active.entry(peer.clone()).or_default() += PARALLEL;
+                        // Until the LAN had its chance, little is asked for over the detour: it all has to arrive.
+                        let away = near.get(&peer).is_some_and(|(lan, _)| !lan.is_empty()) && !no_tcp.contains(&peer);
+                        let parallel = if away { LANES } else { PARALLEL };
+                        *active.entry(peer.clone()).or_default() += parallel;
                         lock(&done).entry(peer.clone()).or_insert((0, Instant::now())).1 = Instant::now();
                         let stop = stop.entry(peer.clone()).or_default().clone();
-                        for _ in 0..PARALLEL {
+                        for _ in 0..parallel {
                             let w = pull_worker(c.clone(), id.into(), share.clone(), queue.clone(), done.clone(), peer.clone(), stop.clone());
                             let peer = peer.clone();
                             workers.spawn(async move { (peer, w.await) });
@@ -1173,6 +1206,30 @@ fn arrived(done: &Mutex<Done>, peer: &str) {
     if let Some(d) = lock(done).get_mut(peer) {
         *d = (d.0 + 1, Instant::now());
     }
+}
+
+/// Addresses of a peer in our own networks while QUIC goes another way, and the address QUIC uses if it is near.
+type Ways = (Vec<IpAddr>, Option<IpAddr>);
+
+/// Networks this machine is directly in. Tailscale, WireGuard and other tunnels have no broadcast.
+fn own_nets() -> Vec<IpNet> {
+    netdev::get_interfaces()
+        .iter()
+        .filter(|i| i.is_up() && i.is_broadcast() && !i.is_point_to_point())
+        .flat_map(|i| i.ip_addrs_with_prefix())
+        .collect()
+}
+
+/// A peer names its addresses itself, so beyond the proven one we only go to our own networks and
+/// never to ourselves: 172.17.0.1 is on every machine with Docker.
+fn choose_ways(addrs: &[String], used: Option<(IpAddr, Duration)>, nets: &[IpNet]) -> Ways {
+    let on_lan = |ip: &IpAddr| nets.iter().any(|n| n.contains(ip)) && nets.iter().all(|n| n.addr() != *ip);
+    let near = used.filter(|(ip, rtt)| on_lan(ip) || *rtt < TCP_RTT).map(|u| u.0);
+    if near.is_some_and(|ip| on_lan(&ip)) {
+        return (vec![], near);
+    }
+    let all: BTreeSet<IpAddr> = addrs.iter().filter_map(|a| Some(a.parse::<SocketAddr>().ok()?.ip().to_canonical())).collect();
+    (all.into_iter().filter(on_lan).take(MAX_LAN).collect(), near)
 }
 
 /// "host", "1.2.3.4" and "fd7a::1" get our port, "host:123" stays.
@@ -1320,9 +1377,10 @@ mod tests {
         let c = b.conn(&a.id).unwrap();
         let copy = Arc::new(Share::new(share.manifest.clone(), t.path().join("copy")));
         copy.allocate().unwrap();
+        let ways = b.ways(&a.id, &c).await.unwrap();
 
         // The happy path.
-        let (s, lane, keys) = b.open_lane(&c, &id).await.unwrap();
+        let (s, lane, keys) = b.open_lane(&c, &id, &ways).await.unwrap();
         let (to, todo) = (copy.clone(), Mutex::new(vec![0u64, 1, 2]));
         tokio::task::spawn_blocking(move || lane::pull(s, &lane, &keys, &to, || lock(&todo).pop(), |_| {}, || {}))
             .await
@@ -1331,7 +1389,7 @@ mod tests {
         assert!(copy.missing().is_empty());
 
         // Someone who saw the lane id but has other keys gets not a single byte.
-        let (mut s, lane, _) = b.open_lane(&c, &id).await.unwrap();
+        let (mut s, lane, _) = b.open_lane(&c, &id, &ways).await.unwrap();
         s.set_nonblocking(false).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         s.write_all(&lane).unwrap();
@@ -1339,7 +1397,7 @@ mod tests {
         assert_eq!(s.read(&mut [0; 1]).unwrap_or(0), 0);
 
         // An open lane does not outlive its owner's membership.
-        let (mut s, lane, _) = b.open_lane(&c, &id).await.unwrap();
+        let (mut s, lane, _) = b.open_lane(&c, &id, &ways).await.unwrap();
         s.set_nonblocking(false).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         s.write_all(&lane).unwrap();
@@ -1348,7 +1406,29 @@ mod tests {
         let started = Instant::now();
         assert_eq!(s.read(&mut [0; 1]).unwrap_or(0), 0);
         assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(b.open_lane(&c, &id).await.is_err());
+        assert!(b.open_lane(&c, &id, &ways).await.is_err());
+    }
+
+    #[test]
+    fn lanes_prefer_our_networks_and_go_nowhere_else() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let fast = Duration::from_millis(1);
+        let nets: Vec<IpNet> = ["192.168.1.7/24", "172.17.0.1/16", "fd00::7/64"].map(|n| n.parse().unwrap()).into();
+        let addrs = [
+            "relay:https://x.invalid", "box.example:22", "100.64.0.2:47200", "8.8.8.8:53", "192.168.2.9:22",
+            "172.17.0.1:47200", "192.168.1.7:47200", "[fd00::9]:5", "192.168.1.9:47200", "[::ffff:192.168.1.9]:1",
+        ]
+        .map(String::from);
+        let lan = vec![ip("192.168.1.9"), ip("fd00::9")];
+        // QUIC over a VPN, near or far, over a relay, and already on the LAN, where no other address is needed.
+        assert_eq!(choose_ways(&addrs, Some((ip("100.64.0.2"), fast)), &nets), (lan.clone(), Some(ip("100.64.0.2"))));
+        assert_eq!(choose_ways(&addrs, Some((ip("100.64.0.2"), TCP_RTT)), &nets), (lan.clone(), None));
+        assert_eq!(choose_ways(&addrs, None, &nets), (lan, None));
+        assert_eq!(choose_ways(&addrs, Some((ip("192.168.1.9"), TCP_RTT)), &nets), (vec![], Some(ip("192.168.1.9"))));
+        // Nothing shared: as if there were no LAN.
+        assert_eq!(choose_ways(&addrs[..7], Some((ip("8.8.8.8"), TCP_RTT)), &nets), Ways::default());
+        let many: Vec<String> = (10..99).map(|i| format!("192.168.1.{i}:22")).collect();
+        assert_eq!(choose_ways(&many, None, &nets).0.len(), MAX_LAN);
     }
 
     /// RFC 4648 base32 without padding, lower case.

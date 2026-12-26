@@ -2417,6 +2417,7 @@ dependencies = [
  "gethostname",
  "getrandom 0.3.4",
  "iroh",
+ "netdev",
  "noq-proto",
  "rayon",
  "ring",
