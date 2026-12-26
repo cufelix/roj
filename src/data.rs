@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 pub const BLOCK: u64 = 1 << 20;
@@ -38,6 +39,9 @@ pub struct Share {
     offsets: Vec<u64>,
     /// Summing a million files for every block would be slow.
     size: u64,
+    /// The file written last, by its number. On Windows a virus scan follows a close after writing, and opening and
+    /// closing for each block took most of the time of a transfer.
+    writing: Mutex<Option<(usize, Arc<File>)>>,
 }
 
 pub fn valid_name(s: &str) -> bool {
@@ -114,7 +118,7 @@ impl Share {
                 start
             })
             .collect();
-        Self { size: manifest.size(), manifest, root, offsets }
+        Self { size: manifest.size(), manifest, root, offsets, writing: Mutex::default() }
     }
 
     fn path(&self, i: usize) -> PathBuf {
@@ -122,11 +126,11 @@ impl Share {
         if rel.is_empty() { self.root.clone() } else { self.root.join(rel) }
     }
 
-    /// Calls `f(path, offset_in_file, range_in_block)` for every file piece inside a block.
+    /// Calls `f(file_number, offset_in_file, range_in_block)` for every file piece inside a block.
     fn pieces(
         &self,
         block: u64,
-        mut f: impl FnMut(PathBuf, u64, std::ops::Range<usize>) -> Result<()>,
+        mut f: impl FnMut(usize, u64, std::ops::Range<usize>) -> Result<()>,
     ) -> Result<()> {
         let size = self.size;
         let start = block.checked_mul(BLOCK).filter(|s| *s < size).context("no such block")?;
@@ -139,7 +143,7 @@ impl Share {
             }
             let (a, b) = (start.max(o), end.min(o + len));
             if a < b {
-                f(self.path(i), a - o, (a - start) as usize..(b - start) as usize)?;
+                f(i, a - o, (a - start) as usize..(b - start) as usize)?;
             }
         }
         Ok(())
@@ -158,7 +162,8 @@ impl Share {
 
     /// `buf` has to be `block_len` long.
     pub fn read_into(&self, block: u64, buf: &mut [u8]) -> Result<()> {
-        self.pieces(block, |path, at, range| {
+        self.pieces(block, |i, at, range| {
+            let path = self.path(i);
             let mut f = File::open(&path).with_context(|| format!("open {}", path.display()))?;
             f.seek(SeekFrom::Start(at))?;
             f.read_exact(&mut buf[range]).with_context(|| format!("{} changed", path.display()))
@@ -170,12 +175,24 @@ impl Share {
         if !self.matches(block, data) {
             return Ok(false);
         }
-        self.pieces(block, |path, at, range| {
-            let mut f = OpenOptions::new().write(true).open(&path)?;
-            f.seek(SeekFrom::Start(at))?;
-            Ok(f.write_all(&data[range])?)
-        })?;
+        self.pieces(block, |i, at, range| Ok(write_at(&*self.writer(i)?, &data[range], at)?))?;
         Ok(true)
+    }
+
+    fn last_written(&self) -> MutexGuard<'_, Option<(usize, Arc<File>)>> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn writer(&self, i: usize) -> Result<Arc<File>> {
+        let last = self.last_written().clone();
+        if let Some((n, f)) = last && n == i {
+            return Ok(f);
+        }
+        let f = Arc::new(OpenOptions::new().write(true).open(self.path(i))?);
+        // Closed only at the end, without the lock, because it may take long.
+        // Elsewhere closing costs nothing, and it makes macOS start writing to disk in time.
+        let _old = cfg!(windows).then(|| self.last_written().replace((i, f.clone())));
+        Ok(f)
     }
 
     pub fn matches(&self, block: u64, data: &[u8]) -> bool {
@@ -208,6 +225,8 @@ impl Share {
     }
 
     pub fn finish(&self) -> Result<()> {
+        // Windows does not rename a folder with an open file inside.
+        self.last_written().take();
         for (i, _e) in self.manifest.files.iter().enumerate() {
             let f = OpenOptions::new().write(true).open(self.path(i))?;
             #[cfg(unix)]
@@ -217,6 +236,23 @@ impl Share {
                 f.set_permissions(fs::Permissions::from_mode(mode | (mode & 0o444) >> 2))?;
             }
             f.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+/// Several lanes share the file, so its own position must not be used.
+fn write_at(f: &File, data: &[u8], at: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::write_all_at(f, data, at);
+    #[cfg(windows)]
+    {
+        let mut done = 0;
+        while done < data.len() {
+            match std::os::windows::fs::FileExt::seek_write(f, &data[done..], at + done as u64)? {
+                0 => return Err(std::io::ErrorKind::WriteZero.into()),
+                n => done += n,
+            }
         }
         Ok(())
     }
@@ -313,6 +349,28 @@ mod tests {
             assert_eq!(fs::read(src.join(f)).unwrap(), fs::read(t.path().join("dst").join(f)).unwrap());
         }
         assert!(a.read_block(3).is_err() && a.read_block(u64::MAX).is_err());
+    }
+
+    #[test]
+    fn parallel_writes_land_in_place_and_leave_nothing_open() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("src");
+        sample(&src);
+        for i in 0..40u8 {
+            fs::write(src.join(format!("part{i}")), vec![i; 700_000]).unwrap();
+        }
+        let a = build(&src).unwrap();
+        let part = t.path().join("part");
+        let b = Share::new(a.manifest.clone(), part.clone());
+        b.allocate().unwrap();
+        (0..a.manifest.blocks.len() as u64).into_par_iter().for_each(|n| {
+            assert!(b.write_block(n, &a.read_block(n).unwrap()).unwrap());
+        });
+        b.finish().unwrap();
+        // Windows refuses this while a file inside is open.
+        fs::rename(&part, t.path().join("dst")).unwrap();
+        let c = Share::new(a.manifest.clone(), t.path().join("dst"));
+        assert!(c.missing().is_empty());
     }
 
     #[test]
