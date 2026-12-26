@@ -37,7 +37,7 @@ irm https://raw.githubusercontent.com/cufelix/roj/main/install.ps1 | iex
 **2.** It prints a line with a one-time ticket for each system. Paste the right one on the second machine:
 
 ```text
-✓ roj 0.2.0 in ~/.local/bin
+✓ roj 0.2.1 in ~/.local/bin
 ✓ skill for your agent: ~/.claude/skills/roj
 ✓ laptop is running and starts with the system
 
@@ -150,7 +150,7 @@ Pick Warren when several agents and people work on one project and you want over
 Yes. Install `roj` on both. One runs `roj recv --wait` in the background and wakes up when a message arrives.
 
 **Does it need Tailscale?**
-No. Tailscale is just one way for the machines to reach each other.
+No. Tailscale is just one way for the machines to reach each other. If they are also in the same local network, data goes straight over that.
 
 **Does my data go through someone's server?**
 No, it goes directly between your machines, unless you turn a relay on. Even then it is encrypted end to end.
@@ -167,6 +167,7 @@ Yes, natively, without WSL. It starts when you log in, not before. Windows Firew
 - Tested on Debian, Fedora, Alpine, Ubuntu and Mint (x86_64) macOS (Apple silicon) and Windows Server 2025 (x86_64), which shares its core with Windows 11 24H2. Windows 11 itself, Linux arm64 and Intel Macs are untested.
 - On Windows the node runs while you are logged in and does not restart by itself after a crash.
 - There are no roles inside a mesh. A member is a member.
+- If the local network drops out while a VPN stays up, data may keep going over the VPN until `roj` restarts.
 - Two machines that cannot reach each other need a relay; others won't forward for them.
 
 ## Development
