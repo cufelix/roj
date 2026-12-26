@@ -37,6 +37,9 @@ enum Runs {
 pub async fn setup(home: &Path, args: Vec<String>, ticket: Option<String>) -> Result<()> {
     fs::create_dir_all(home)?;
     let home = &canonical(home)?;
+    // Before anything in it is trusted.
+    #[cfg(windows)]
+    crate::win::private_dir(home)?;
     for dir in install_skill()? {
         eprintln!("✓ skill for your agent: {}", dir.display());
     }
@@ -88,7 +91,9 @@ pub async fn remove(home: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         stop(home).await?;
-        crate::win::close_firewall()?;
+        if let Some(cmd) = crate::win::close_firewall()? {
+            eprintln!("! the firewall rule stays, an administrator can remove it: {cmd}");
+        }
     }
     if cfg!(target_os = "macos") {
         for domain in domains()? {
@@ -160,7 +165,7 @@ fn service(home: &Path) -> Result<Service> {
 /// These go into a unit file, a plist or a batch file. Refusing odd characters is simpler than three kinds of escaping.
 fn plain(s: &str) -> Result<&str> {
     // Paths on Windows need the backslash. At the end it would escape the quote after it.
-    let good = |c: char| c.is_alphanumeric() || " /._-:@+,[]~".contains(c) || (cfg!(windows) && c == '\\');
+    let good = |c: char| c.is_alphanumeric() || " /._-:@+,[]~".contains(c) || (cfg!(windows) && r"\'()".contains(c));
     let ok = !s.is_empty() && !s.ends_with('\\') && s.chars().all(good);
     ensure!(ok, "{s:?} contains characters a service file cannot hold safely");
     Ok(s)
@@ -187,11 +192,11 @@ fn plist(name: &str, cmd: &[String], log: &str) -> Result<String> {
     ))
 }
 
-/// Lies in the Startup folder. The code page is for user names that are not plain English.
+/// Lies in the Startup folder. Full paths, because cmd would first look into the current folder. The code page is for user names that are not plain English.
 #[cfg(any(windows, test))]
 fn batch(cmd: &[String]) -> Result<String> {
     let cmd = cmd.iter().map(|a| Ok(format!("\"{}\"", plain(a)?))).collect::<Result<Vec<_>>>()?.join(" ");
-    Ok(format!("@chcp 65001 >nul\r\n@{cmd}\r\n"))
+    Ok(format!("@\"%SystemRoot%\\System32\\chcp.com\" 65001 >nul\r\n@{cmd}\r\n"))
 }
 
 /// Ends the node that uses this home, if there is one.
@@ -326,6 +331,7 @@ mod tests {
         let cmd = |a: &str| vec!["/home/me/my bin/roj".to_string(), "up".into(), a.into()];
         assert!(unit(&cmd("mac")).unwrap().contains("ExecStart=\"/home/me/my bin/roj\" \"up\" \"mac\"\n"));
         assert!(plist("x", &cmd("https://relay.example:443/"), "/l").is_ok());
+        assert!(batch(&cmd("x")).unwrap().starts_with("@\"%SystemRoot%\\System32\\chcp.com\" "));
         for bad in ["a\"b", "a\nExecStart=/bin/sh", "%h", "$HOME", "a</string>", "a\\", "&", ""] {
             assert!(batch(&cmd(bad)).is_err());
             assert!(unit(&cmd(bad)).is_err() && plist("x", &cmd(bad), "/l").is_err(), "{bad:?}");

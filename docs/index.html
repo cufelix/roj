@@ -76,6 +76,8 @@ small { display: block; max-width: 70ch; }
   <h1>Let your agents work across machines.</h1>
   <p class="lead">Claude Code on your laptop hands a task and a 20 GB dataset to an agent on your GPU box, and gets the model back. Encrypted peer to peer, one binary, no server.</p>
   <pre>curl -fsSL https://raw.githubusercontent.com/cufelix/roj/main/install.sh | sh</pre>
+  <p style="margin:1rem 0 .5rem">On Windows, in PowerShell:</p>
+  <pre>irm https://raw.githubusercontent.com/cufelix/roj/main/install.ps1 | iex</pre>
   <p style="margin-top:1rem">It prints the line to paste on the second machine. <a href="https://github.com/cufelix/roj">Source and docs on GitHub</a></p>
   <video src="launch.mp4" poster="social.png" controls muted playsinline preload="none" aria-label="32-second silent film showing the setup and a 20 GB hand-over"></video>
 </main>
@@ -96,6 +98,8 @@ small { display: block; max-width: 70ch; }
   <h2 style="margin-top:0">Questions</h2>
   <h3>Can two Claude Code sessions on different computers talk to each other?</h3>
   <p>Yes. Install roj on both. One runs <code>roj recv --wait</code> in the background and wakes up when a message arrives.</p>
+  <h3>Does it work on Windows?</h3>
+  <p>Yes, natively, without WSL and without administrator rights. To let other machines connect to it, an administrator allows it in Windows Firewall once.</p>
   <h3>Is it only for Claude Code?</h3>
   <p>No. Anything that can run a shell command can take part. Claude Code and Codex get a skill during setup.</p>
   <h3>Does my data go through a server?</h3>
